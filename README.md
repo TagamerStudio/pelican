@@ -17,64 +17,74 @@ the same major, so native modules are built and loaded with a compatible ABI.
 Import `egg.yaml` from the Pelican Eggs page. The egg update URL points to the
 raw file in this repository, so the panel can check for updates.
 
+## Release contract
+
+The eggs install and update a prebuilt release artifact from GitHub Releases.
+The installer never clones Git, runs npm, or builds the application.
+
+The release asset must be a `.tar.gz` or `.tgz` archive. Files must be at the
+archive root, or set `RELEASE_STRIP_COMPONENTS` to strip a leading directory.
+Install and update extract the archive over the server volume. `.env`, `data/`,
+and `.pelican/` are preserved; files not present in the archive are left in
+place.
+
 ## Install behavior
 
-- Clones the configured Git repository, or updates an existing checkout.
-- Uses `git fetch` and `git reset --hard` for deterministic updates.
-- Uses `npm ci` when a lockfile exists, otherwise `npm install`.
-- Installs development dependencies only when the application defines a build
-  script, because the build runs at start.
-- Never runs `npm run build`. The start command owns the build.
-- Supports additional packages through `NODE_PACKAGES` without changing the
-  lockfile.
-
-## Build contract
-
-The installer only provisions code and dependencies. If the application needs a
-build, its start command must run it. The start command can build
-conditionally, so restarts without a new commit do not rebuild:
-
-```json
-{
-  "scripts": {
-    "start": "node index.js"
-  }
-}
-```
-
-`index.js` is application-specific. It should compare the current Git commit
-with the last successful build and run `npm run build` only when needed.
+- Installs `gh` and `tar` in the install container.
+- Copies the `gh` binary to `.pelican/gh` for runtime updates.
+- Resolves `RELEASE_TAG`; `latest` follows the newest GitHub release.
+- Downloads `RELEASE_ASSET` with `gh release download` and `ACCESS_TOKEN`.
+- Extracts the asset into `/mnt/server` and writes `.pelican/release-version`.
+- Never runs Git, npm, or an application build.
 
 ## Startup behavior
 
-- If `AUTO_UPDATE=1`, the startup checks the configured branch, updates the
-  checkout and reinstalls dependencies when the commit changes.
-- The start command is responsible for building the application when needed.
-- Starts with `npm start` when the application defines a start script.
+- If `AUTO_UPDATE=1`, compares the selected release tag with
+  `.pelican/release-version` and downloads/extracts the asset when it changed.
+  If the update fails, it logs and starts the current version.
+- If `AUTO_UPDATE=0`, starts the current version without updating.
+- Starts with `npm start` when `package.json` defines a start script.
 - Otherwise starts `MAIN_FILE` with `node`, or with `ts-node` for TypeScript.
-- The main process listens on the Pelican allocation through the application's
-  own `SERVER_PORT`/`PORT` handling.
+- The startup command is a single line because the Pelican yolk entrypoint
+  evaluates `STARTUP` after flattening whitespace.
+
+## Rollback
+
+Set `RELEASE_TAG` to an older release tag and restart or reinstall. The
+installer/updater downloads that release asset.
 
 ## Variables
 
-| Variable                    | Description                                                     |
-| --------------------------- | --------------------------------------------------------------- |
-| `GIT_ADDRESS`               | Repository to clone                                             |
-| `BRANCH`                    | Branch to install and update                                    |
-| `USERNAME` / `ACCESS_TOKEN` | Private repository credentials                                  |
-| `AUTO_UPDATE`               | Update the checkout and dependencies on restart when set to `1` |
-| `MAIN_FILE`                 | Fallback entrypoint when there is no `start` script             |
-| `NODE_ARGS`                 | Extra arguments for the fallback entrypoint                     |
-| `NODE_PACKAGES`             | Additional packages installed without changing the lockfile     |
-| `USER_UPLOAD`               | Skip Git and install steps when set to `1`                      |
+| Variable                   | Description                                                                                              |
+| -------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `ACCESS_TOKEN`             | GitHub token with `contents:read`. Required for private repositories. Set it in the panel, never in Git. |
+| `AUTO_UPDATE`              | Update the release on restart when set to `1`. Default `0`.                                              |
+| `MAIN_FILE`                | Fallback entrypoint when there is no `start` script. Default `index.js`.                                 |
+| `NODE_ARGS`                | Extra arguments for the fallback entrypoint.                                                             |
+| `RELEASE_ASSET`            | Exact name of the `.tar.gz` or `.tgz` release asset.                                                     |
+| `RELEASE_REPO`             | GitHub repository in `owner/repo` format.                                                                |
+| `RELEASE_STRIP_COMPONENTS` | Number of leading path components to strip on extraction. Default `0`.                                   |
+| `RELEASE_TAG`              | Release tag to install, or `latest` to follow the newest GitHub release. Default `latest`.               |
+
+## Requirements
+
+- The release repository must publish GitHub Releases with the configured
+  asset.
+- The asset must be a `.tar.gz` or `.tgz` archive.
+- Each egg uses Debian Trixie for both install and runtime, so the `gh` binary
+  copied during install is compatible with the runtime. Keep this compatibility
+  if you fork the eggs to another runtime.
+- Node.js 24 or 26 runtime pin, matching the egg.
 
 ## Security
 
 - Never commit secrets, `.env` files or credentials.
 - Configure repository tokens and application secrets in the Pelican panel, not
   in this repository.
-- The `ACCESS_TOKEN` variable is only referenced by the install and startup
-  scripts; its value is provided by the server owner.
+- `ACCESS_TOKEN` is only referenced by the install and startup commands; its
+  value is provided by the server owner.
+- `gh` configuration is stored in `.pelican/gh-config`; the token is passed
+  through the environment and is not written to the repository.
 
 ## Development
 
@@ -82,5 +92,8 @@ with the last successful build and run `npm run build` only when needed.
 npm install
 npm run validate
 ```
+
+The validator checks the YAML, shell syntax, variable contract and shared
+scripts between the eggs.
 
 Based on the Pelican generic Node.js egg from `pelican-eggs/generic` (MIT).
