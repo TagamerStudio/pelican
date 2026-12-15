@@ -122,8 +122,24 @@ for (const directory of eggDirectories) {
     `${file}: install script must not build the application`,
   );
   assert.ok(
+    install.includes("ca-certificates"),
+    `${file}: install script must install ca-certificates`,
+  );
+  assert.ok(
+    install.includes("update-ca-certificates"),
+    `${file}: install script must update ca-certificates`,
+  );
+  assert.ok(
     install.includes(".pelican/gh"),
     `${file}: install script must install the gh binary into .pelican`,
+  );
+  assert.ok(
+    install.includes(".pelican/ca-certificates.crt"),
+    `${file}: install script must copy the CA bundle into .pelican`,
+  );
+  assert.ok(
+    install.includes("SSL_CERT_FILE"),
+    `${file}: install script must use the copied CA bundle for gh`,
   );
   assert.ok(
     install.includes("gh release download"),
@@ -163,6 +179,14 @@ for (const directory of eggDirectories) {
   assert.ok(
     startup.includes("RELEASE_ASSET"),
     `${file}: startup command must use RELEASE_ASSET`,
+  );
+  assert.ok(
+    startup.includes(".pelican/ca-certificates.crt"),
+    `${file}: startup command must use the copied CA bundle`,
+  );
+  assert.ok(
+    startup.includes("SSL_CERT_FILE"),
+    `${file}: startup command must set SSL_CERT_FILE for gh`,
   );
   assert.ok(
     startup.includes("gh release download"),

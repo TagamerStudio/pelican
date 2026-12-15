@@ -30,10 +30,12 @@ place.
 
 ## Install behavior
 
-- Installs `gh` and `tar` in the install container.
-- Copies the `gh` binary to `.pelican/gh` for runtime updates.
+- Installs/updates `ca-certificates`, `gh` and `tar` in the install container.
+- Copies the `gh` binary to `.pelican/gh` and the CA bundle to
+  `.pelican/ca-certificates.crt` for runtime updates.
 - Resolves `RELEASE_TAG`; `latest` follows the newest GitHub release.
-- Downloads `RELEASE_ASSET` with `gh release download` and `ACCESS_TOKEN`.
+- Downloads `RELEASE_ASSET` with `gh release download` and `ACCESS_TOKEN`
+  using the copied CA bundle via `SSL_CERT_FILE`.
 - Extracts the asset into `/mnt/server` and writes `.pelican/release-version`.
 - Never runs Git, npm, or an application build.
 

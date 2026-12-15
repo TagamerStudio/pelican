@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-15
+
+- Install updates `ca-certificates` before installing `gh`.
+- The install step copies the CA bundle to `.pelican/ca-certificates.crt`.
+- `gh` release calls use `SSL_CERT_FILE` pointing to that bundle in install and
+  runtime updates.
+
 ## 2026-12-14
 
 - Changed the Node.js eggs to a release-only model: the installer downloads a

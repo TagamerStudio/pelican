@@ -13,7 +13,7 @@ docker_images:
   Nodejs 24: ghcr.io/pelican-eggs/yolks:nodejs_24
 file_denylist: {}
 startup_commands:
-  Default: 'set -euo pipefail; cd /home/container; if [ "${AUTO_UPDATE:-0}" = "1" ] && [ -x .pelican/gh ] && [ -n "${RELEASE_REPO:-}" ] && [ -n "${RELEASE_ASSET:-}" ]; then export GH_TOKEN="${ACCESS_TOKEN:-}"; export GH_CONFIG_DIR="/home/container/.pelican/gh-config"; export GH_NO_UPDATE_NOTIFIER=1; if [ "${RELEASE_TAG:-latest}" = "latest" ]; then TAG=$(.pelican/gh release view --repo "${RELEASE_REPO}" --json tagName -q .tagName 2>/dev/null || true); else TAG="${RELEASE_TAG}"; fi; CURRENT=$(cat .pelican/release-version 2>/dev/null || true); if [ -n "${TAG}" ] && [ "${TAG}" != "${CURRENT}" ]; then if .pelican/gh release download "${TAG}" --repo "${RELEASE_REPO}" --pattern "${RELEASE_ASSET}" --dir .pelican --clobber; then if tar -xzf ".pelican/${RELEASE_ASSET}" -C /home/container --strip-components="${RELEASE_STRIP_COMPONENTS:-0}"; then echo "${TAG}" > .pelican/release-version; else echo "release extraction failed; starting current version"; fi; rm -f ".pelican/${RELEASE_ASSET}"; else echo "release download failed; starting current version"; fi; fi; fi; if [ -f package.json ] && node -e ''const p=require("./package.json"); process.exit(p.scripts?.start ? 0 : 1)''; then exec npm start; fi; case "${MAIN_FILE:-index.js}" in *.js) exec node "/home/container/${MAIN_FILE:-index.js}" ${NODE_ARGS:-} ;; *.ts) exec ts-node --esm "/home/container/${MAIN_FILE}" ${NODE_ARGS:-} ;; *) exec node "/home/container/${MAIN_FILE:-index.js}" ${NODE_ARGS:-} ;; esac'
+  Default: 'set -euo pipefail; cd /home/container; if [ "${AUTO_UPDATE:-0}" = "1" ] && [ -x .pelican/gh ] && [ -n "${RELEASE_REPO:-}" ] && [ -n "${RELEASE_ASSET:-}" ]; then export GH_TOKEN="${ACCESS_TOKEN:-}"; export GH_CONFIG_DIR="/home/container/.pelican/gh-config"; export GH_NO_UPDATE_NOTIFIER=1; CERT=/home/container/.pelican/ca-certificates.crt; [ -f "$CERT" ] || CERT=/etc/ssl/certs/ca-certificates.crt; if [ "${RELEASE_TAG:-latest}" = "latest" ]; then TAG=$(SSL_CERT_FILE="$CERT" .pelican/gh release view --repo "${RELEASE_REPO}" --json tagName -q .tagName 2>/dev/null || true); else TAG="${RELEASE_TAG}"; fi; CURRENT=$(cat .pelican/release-version 2>/dev/null || true); if [ -n "${TAG}" ] && [ "${TAG}" != "${CURRENT}" ]; then if SSL_CERT_FILE="$CERT" .pelican/gh release download "${TAG}" --repo "${RELEASE_REPO}" --pattern "${RELEASE_ASSET}" --dir .pelican --clobber; then if tar -xzf ".pelican/${RELEASE_ASSET}" -C /home/container --strip-components="${RELEASE_STRIP_COMPONENTS:-0}"; then echo "${TAG}" > .pelican/release-version; else echo "release extraction failed; starting current version"; fi; rm -f ".pelican/${RELEASE_ASSET}"; else echo "release download failed; starting current version"; fi; fi; fi; if [ -f package.json ] && node -e ''const p=require("./package.json"); process.exit(p.scripts?.start ? 0 : 1)''; then exec npm start; fi; case "${MAIN_FILE:-index.js}" in *.js) exec node "/home/container/${MAIN_FILE:-index.js}" ${NODE_ARGS:-} ;; *.ts) exec ts-node --esm "/home/container/${MAIN_FILE}" ${NODE_ARGS:-} ;; *) exec node "/home/container/${MAIN_FILE:-index.js}" ${NODE_ARGS:-} ;; esac'
 config:
   files: {}
   startup:
@@ -32,15 +32,18 @@ scripts:
       set -euo pipefail
 
       apt update
-      apt install -y gh tar
+      apt install -y ca-certificates gh tar
+      update-ca-certificates
 
       mkdir -p /mnt/server/.pelican
       cp /usr/bin/gh /mnt/server/.pelican/gh
+      cp /etc/ssl/certs/ca-certificates.crt /mnt/server/.pelican/ca-certificates.crt
       chmod +x /mnt/server/.pelican/gh
 
       export GH_TOKEN="${ACCESS_TOKEN:-}"
       export GH_CONFIG_DIR="/tmp/gh-config"
       export GH_NO_UPDATE_NOTIFIER=1
+      export SSL_CERT_FILE="/mnt/server/.pelican/ca-certificates.crt"
 
       if [ -z "${RELEASE_REPO:-}" ] || [ -z "${RELEASE_ASSET:-}" ]; then
           echo "RELEASE_REPO and RELEASE_ASSET are required"
