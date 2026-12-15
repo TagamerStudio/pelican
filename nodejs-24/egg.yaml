@@ -5,7 +5,7 @@ exported_at: 2026-12-10T16:28:41.475Z
 name: Tagamer Node.js 24
 author: TagamerStudio
 uuid: fe73af9d-0d33-42f4-9572-fad52eb802f0
-description: Generic Node.js egg for Pelican. Installs from Git with npm ci, runs an optional build, and starts via npm start or MAIN_FILE.
+description: Generic Node.js egg for Pelican. Installs a release asset from GitHub Releases and runs the application.
 icon: null
 tags: {}
 features: {}
@@ -13,7 +13,7 @@ docker_images:
   Nodejs 24: ghcr.io/pelican-eggs/yolks:nodejs_24
 file_denylist: {}
 startup_commands:
-  Default: "set -euo pipefail; cd /home/container; git config --global --add safe.directory /home/container; if [ \"${AUTO_UPDATE:-0}\" = \"1\" ] && [ -d .git ] && [ \"${USER_UPLOAD:-0}\" != \"1\" ]; then if timeout 60 env GIT_TERMINAL_PROMPT=0 git fetch --quiet origin; then LOCAL=$(git rev-parse HEAD); REMOTE=$(git rev-parse '@{u}' 2>/dev/null || git rev-parse \"origin/${BRANCH:-main}\"); if [ \"$LOCAL\" != \"$REMOTE\" ]; then git reset --hard \"$REMOTE\"; if [ -f package-lock.json ]; then npm ci --include=dev; else npm install --include=dev; fi; if [ -n \"${NODE_PACKAGES:-}\" ]; then npm install --no-save --package-lock=false ${NODE_PACKAGES}; fi; fi; else echo \"git fetch failed; starting the current version\"; fi; fi; if [ -f package.json ] && node -e 'const p=require(\"./package.json\"); process.exit(p.scripts?.start ? 0 : 1)'; then exec npm start; fi; case \"${MAIN_FILE:-index.js}\" in *.js) exec node \"/home/container/${MAIN_FILE:-index.js}\" ${NODE_ARGS:-} ;; *.ts) exec ts-node --esm \"/home/container/${MAIN_FILE}\" ${NODE_ARGS:-} ;; *) exec node \"/home/container/${MAIN_FILE:-index.js}\" ${NODE_ARGS:-} ;; esac"
+  Default: 'set -euo pipefail; cd /home/container; if [ "${AUTO_UPDATE:-0}" = "1" ] && [ -x .pelican/gh ] && [ -n "${RELEASE_REPO:-}" ] && [ -n "${RELEASE_ASSET:-}" ]; then export GH_TOKEN="${ACCESS_TOKEN:-}"; export GH_CONFIG_DIR="/home/container/.pelican/gh-config"; export GH_NO_UPDATE_NOTIFIER=1; if [ "${RELEASE_TAG:-latest}" = "latest" ]; then TAG=$(.pelican/gh release view --repo "${RELEASE_REPO}" --json tagName -q .tagName 2>/dev/null || true); else TAG="${RELEASE_TAG}"; fi; CURRENT=$(cat .pelican/release-version 2>/dev/null || true); if [ -n "${TAG}" ] && [ "${TAG}" != "${CURRENT}" ]; then if .pelican/gh release download "${TAG}" --repo "${RELEASE_REPO}" --pattern "${RELEASE_ASSET}" --dir .pelican --clobber; then if tar -xzf ".pelican/${RELEASE_ASSET}" -C /home/container --strip-components="${RELEASE_STRIP_COMPONENTS:-0}"; then echo "${TAG}" > .pelican/release-version; else echo "release extraction failed; starting current version"; fi; rm -f ".pelican/${RELEASE_ASSET}"; else echo "release download failed; starting current version"; fi; fi; fi; if [ -f package.json ] && node -e ''const p=require("./package.json"); process.exit(p.scripts?.start ? 0 : 1)''; then exec npm start; fi; case "${MAIN_FILE:-index.js}" in *.js) exec node "/home/container/${MAIN_FILE:-index.js}" ${NODE_ARGS:-} ;; *.ts) exec ts-node --esm "/home/container/${MAIN_FILE}" ${NODE_ARGS:-} ;; *) exec node "/home/container/${MAIN_FILE:-index.js}" ${NODE_ARGS:-} ;; esac'
 config:
   files: {}
   startup:
@@ -32,92 +32,51 @@ scripts:
       set -euo pipefail
 
       apt update
-      apt install -y git curl jq file unzip make gcc g++ python3 python3-dev python3-pip libtool
+      apt install -y gh tar
 
-      echo "updating npm..."
-      npm install npm@latest --location=global
+      mkdir -p /mnt/server/.pelican
+      cp /usr/bin/gh /mnt/server/.pelican/gh
+      chmod +x /mnt/server/.pelican/gh
 
-      mkdir -p /mnt/server
+      export GH_TOKEN="${ACCESS_TOKEN:-}"
+      export GH_CONFIG_DIR="/tmp/gh-config"
+      export GH_NO_UPDATE_NOTIFIER=1
+
+      if [ -z "${RELEASE_REPO:-}" ] || [ -z "${RELEASE_ASSET:-}" ]; then
+          echo "RELEASE_REPO and RELEASE_ASSET are required"
+          exit 1
+      fi
+
+      if [ -z "${GH_TOKEN}" ]; then
+          echo "ACCESS_TOKEN is required"
+          exit 1
+      fi
+
       cd /mnt/server
-      git config --global --add safe.directory /mnt/server
 
-      export GIT_TERMINAL_PROMPT=0
-      export GIT_EDITOR=true
-
-      if [ "${USER_UPLOAD}" == "true" ] || [ "${USER_UPLOAD}" == "1" ]; then
-          echo "assuming user knows what they are doing"
-          exit 0
-      fi
-
-      if [[ ${GIT_ADDRESS} != *.git ]]; then
-          GIT_ADDRESS="${GIT_ADDRESS}.git"
-      fi
-
-      if [ -z "${USERNAME}" ] && [ -z "${ACCESS_TOKEN}" ]; then
-          echo "using anon api call"
+      if [ "${RELEASE_TAG:-latest}" = "latest" ]; then
+          TAG=$(/mnt/server/.pelican/gh release view --repo "${RELEASE_REPO}" --json tagName -q .tagName)
       else
-          GIT_ADDRESS="https://${USERNAME}:${ACCESS_TOKEN}@$(echo -e "${GIT_ADDRESS}" | cut -d/ -f3-)"
+          TAG="${RELEASE_TAG}"
       fi
 
-      if [ "$(ls -A /mnt/server)" ]; then
-          if [ ! -d .git ]; then
-              echo "files found with no git config"
-              exit 10
-          fi
+      /mnt/server/.pelican/gh release download "${TAG}" \
+          --repo "${RELEASE_REPO}" \
+          --pattern "${RELEASE_ASSET}" \
+          --dir /mnt/server/.pelican \
+          --clobber
 
-          if git remote | grep -qx origin; then
-              git remote set-url origin "${GIT_ADDRESS}"
-          else
-              git remote add origin "${GIT_ADDRESS}"
-          fi
+      tar -xzf "/mnt/server/.pelican/${RELEASE_ASSET}" -C /mnt/server \
+          --strip-components="${RELEASE_STRIP_COMPONENTS:-0}"
 
-          if [ -n "${BRANCH}" ]; then
-              timeout 120 git fetch --prune origin "+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}"
-              git reset --hard "origin/${BRANCH}"
-          else
-              timeout 120 git fetch --prune origin
-              TARGET=$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || echo "origin/HEAD")
-              git reset --hard "${TARGET}"
-          fi
-      else
-          if [ -z "${BRANCH}" ]; then
-              git clone "${GIT_ADDRESS}" .
-          else
-              git clone --single-branch --branch "${BRANCH}" "${GIT_ADDRESS}" .
-          fi
-      fi
-
-      if [ -f package.json ]; then
-          HAS_BUILD=0
-          if node -e 'const p=require("./package.json"); process.exit(p.scripts && p.scripts.build ? 0 : 1)'; then
-              HAS_BUILD=1
-          fi
-
-          if [ "${HAS_BUILD}" = "1" ]; then
-              if [ -f package-lock.json ]; then
-                  npm ci --include=dev
-              else
-                  npm install --include=dev
-              fi
-          else
-              if [ -f package-lock.json ]; then
-                  npm ci --omit=dev
-              else
-                  npm install --omit=dev
-              fi
-          fi
-
-          if [ -n "${NODE_PACKAGES}" ]; then
-              npm install --no-save --package-lock=false ${NODE_PACKAGES}
-          fi
-      fi
-
-      echo "install complete; build runs on start"
+      rm -f "/mnt/server/.pelican/${RELEASE_ASSET}"
+      printf '%s\n' "${TAG}" > /mnt/server/.pelican/release-version
+      echo "installed ${TAG}"
     container: node:24-trixie-slim
     entrypoint: bash
 variables:
   - name: Additional Arguments.
-    description: Any extra arguments for nodejs or ts-node
+    description: Any extra arguments for nodejs or ts-node.
     env_variable: NODE_ARGS
     default_value: ""
     user_viewable: true
@@ -127,81 +86,28 @@ variables:
       - string
       - max:64
     sort: 1
-  - name: Additional Node packages
-    description: |-
-      Install additional node packages.
-
-      Use spaces to separate.
-    env_variable: NODE_PACKAGES
-    default_value: ""
-    user_viewable: true
-    user_editable: true
-    rules:
-      - nullable
-      - string
-    sort: 2
   - name: Auto Update
-    description: Pull the latest files on startup when using a GitHub repo.
+    description: Update the release on restart when set to 1.
     env_variable: AUTO_UPDATE
-    default_value: 0
+    default_value: "0"
     user_viewable: true
     user_editable: true
     rules:
       - required
       - boolean
-    sort: 3
-  - name: Git Access Token
-    description: |-
-      Password to use with git.
-
-      It's best practice to use a Personal Access Token.
-      https://github.com/settings/tokens
-      https://gitlab.com/-/profile/personal_access_tokens
+    sort: 2
+  - name: GitHub Access Token
+    description: GitHub token with contents:read access to read releases. Required for private repositories.
     env_variable: ACCESS_TOKEN
     default_value: ""
     user_viewable: true
     user_editable: true
     rules:
-      - nullable
+      - required
       - string
-    sort: 4
-  - name: Git Repo Address
-    description: |-
-      GitHub Repo to clone
-
-      I.E. https://github.com/parkervcp/repo_name
-    env_variable: GIT_ADDRESS
-    default_value: ""
-    user_viewable: true
-    user_editable: true
-    rules:
-      - nullable
-      - string
-    sort: 5
-  - name: Git Username
-    description: Username to auth with git.
-    env_variable: USERNAME
-    default_value: ""
-    user_viewable: true
-    user_editable: true
-    rules:
-      - nullable
-      - string
-    sort: 6
-  - name: Install Branch
-    description: The branch to install.
-    env_variable: BRANCH
-    default_value: ""
-    user_viewable: true
-    user_editable: true
-    rules:
-      - nullable
-      - string
-    sort: 7
+    sort: 3
   - name: Main file
-    description: |-
-      The file that starts the app.
-      Can be .js and .ts
+    description: Fallback entrypoint when the start script is not defined. Can be .js and .ts
     env_variable: MAIN_FILE
     default_value: index.js
     user_viewable: true
@@ -209,19 +115,45 @@ variables:
     rules:
       - required
       - string
-      - max:16
-    sort: 8
-  - name: User Uploaded Files
-    description: |-
-      Skip all the install stuff if you are letting a user upload files.
-
-      0 = false (default)
-      1 = true
-    env_variable: USER_UPLOAD
-    default_value: 0
+      - max:64
+    sort: 4
+  - name: Release Asset
+    description: Name of the .tar.gz or .tgz release asset to download.
+    env_variable: RELEASE_ASSET
+    default_value: ""
     user_viewable: true
     user_editable: true
     rules:
       - required
-      - boolean
-    sort: 9
+      - string
+    sort: 5
+  - name: Release Repository
+    description: GitHub repository in owner/repo format.
+    env_variable: RELEASE_REPO
+    default_value: ""
+    user_viewable: true
+    user_editable: true
+    rules:
+      - required
+      - string
+    sort: 6
+  - name: Release Strip Components
+    description: Number of leading path components to strip when extracting the release asset. Use 0 for archives with files at the root.
+    env_variable: RELEASE_STRIP_COMPONENTS
+    default_value: "0"
+    user_viewable: true
+    user_editable: true
+    rules:
+      - required
+      - string
+    sort: 7
+  - name: Release Tag
+    description: Release tag to install, or latest to follow the newest GitHub release.
+    env_variable: RELEASE_TAG
+    default_value: latest
+    user_viewable: true
+    user_editable: true
+    rules:
+      - required
+      - string
+    sort: 8

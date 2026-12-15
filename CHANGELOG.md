@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-12-14
+
+- Changed the Node.js eggs to a release-only model: the installer downloads a
+  GitHub Release asset instead of cloning Git or running npm/build.
+- Added `RELEASE_REPO`, `RELEASE_TAG`, `RELEASE_ASSET` and
+  `RELEASE_STRIP_COMPONENTS` variables.
+- The startup command updates the release on restart when `AUTO_UPDATE=1`.
+- The installer copies the `gh` binary to `.pelican/gh` for private release
+  downloads at runtime.
+- Removed Git-specific variables, `NODE_PACKAGES`, and `USER_UPLOAD`.
+- Kept the startup command as a single line for the Pelican yolk `STARTUP`
+  evaluation.
+- Updated the validator to check release settings, shell syntax and the shared
+  install/startup scripts.
+
 ## 2026-12-10
 
 - Added Node.js 24 and Node.js 26 eggs.
