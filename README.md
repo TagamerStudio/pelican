@@ -25,12 +25,15 @@ raw file in this repository, so the panel can check for updates.
    by `RELEASE_ASSET`. The asset must contain the application and its
    prebuilt dependencies.
 2. Import the egg and set `RELEASE_REPO`, `RELEASE_ASSET`, `RELEASE_TAG` and
-   `ACCESS_TOKEN` in the server variables. Keep tokens in the panel, never in
+   `ACCESS_TOKEN` in the server variables. `ACCESS_TOKEN` is mandatory for the
+   installer, even for public repositories. Keep tokens in the panel, never in
    Git.
 3. Run the installer. It installs the selected release into the server volume.
 4. Optionally set `AUTO_UPDATE=1` to install a newer release on the next
    restart. The release tag is compared with `.pelican/release-version`.
-5. To roll back, set `RELEASE_TAG` to the older tag and restart or reinstall.
+5. To roll back with `AUTO_UPDATE=1`, set `RELEASE_TAG` to the older tag and
+   restart. With `AUTO_UPDATE=0`, set the older tag and reinstall; a restart
+   does not update.
 
 ## Release contract
 
@@ -39,14 +42,25 @@ The installer never clones Git, runs npm or pip, or builds the application.
 
 The release asset must be a `.tar.gz` or `.tgz` archive. Files must be at the
 archive root, or set `RELEASE_STRIP_COMPONENTS` to strip a leading directory.
-Install and update extract the archive over the server volume. `.env`, `data/`,
-and `.pelican/` are preserved; files not present in the archive are left in
-place.
+`.env`, `data/`, and `.pelican/` are reserved: extraction explicitly excludes
+their root and `./` forms, so a release cannot overwrite them. Archives must
+contain only regular files and directories; symlinks, hardlinks, absolute paths
+and `..` path traversal entries are rejected before extraction.
 
-Python releases must already contain their dependencies or virtual environment
-ready for the runtime Python 3.13 interpreter; the egg does not install
-requirements at boot. Node.js releases must include prebuilt `node_modules` or
-bundle their dependencies.
+Install and update are transactional. The asset is downloaded to a private
+temporary directory under `.pelican/`, extracted into staging, and validated
+for a non-empty payload and the configured `MAIN_FILE`. Affected top-level
+application paths then replace the existing ones with the previous version kept
+in a backup. On failure, newly promoted files are removed and replaced paths are
+restored. Unaffected files and the reserved paths are left in place. The
+release marker is written atomically only after promotion succeeds.
+
+Python releases must contain dependencies prebuilt for the runtime Python 3.13
+interpreter and compatible with the `python` provided by the Pelican image. The
+application entrypoint must locate those dependencies itself (for example via
+paths relative to the app or `PYTHONPATH`). The egg does not install
+requirements at boot or bundle a separate Python runtime. Node.js releases must
+include prebuilt `node_modules` or bundle their dependencies.
 
 ## Install behavior
 
@@ -56,14 +70,20 @@ bundle their dependencies.
 - Resolves `RELEASE_TAG`; `latest` follows the newest GitHub release.
 - Downloads `RELEASE_ASSET` with `gh release download` and `ACCESS_TOKEN`
   using the copied CA bundle via `SSL_CERT_FILE`.
-- Extracts the asset into `/mnt/server` and writes `.pelican/release-version`.
+- Python downloads to a private temporary directory, extracts to staging,
+  rejects unsafe archive entries, and promotes application files with backup
+  and rollback; `.env`, `data/`, and `.pelican/` are never promoted.
+- Extracts the asset into `/mnt/server` and writes `.pelican/release-version`
+  atomically.
 - Never runs Git, npm, pip, or an application build.
 
 ## Startup behavior
 
 - If `AUTO_UPDATE=1`, compares the selected release tag with
   `.pelican/release-version` and downloads/extracts the asset when it changed.
-  If the update fails, it logs and starts the current version.
+  The Python updater uses the same staged promotion and rollback as install.
+  If the update fails, it removes temporary files, logs, and starts the current
+  version.
 - If `AUTO_UPDATE=0`, starts the current version without updating.
 - Node.js starts with `npm start` when `package.json` defines a start script.
   Otherwise it starts `MAIN_FILE` with `node`, or with `ts-node` for
@@ -76,14 +96,15 @@ bundle their dependencies.
 
 ## Rollback
 
-Set `RELEASE_TAG` to an older release tag and restart or reinstall. The
-installer/updater downloads that release asset.
+Set `RELEASE_TAG` to an older release tag. When `AUTO_UPDATE=1`, the next
+restart downloads and installs that tag. When `AUTO_UPDATE=0`, reinstall the
+server; a restart alone keeps the current installed release.
 
 ## Variables
 
 | Variable                   | Description                                                                                              |
 | -------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `ACCESS_TOKEN`             | GitHub token with `contents:read`. Required for private repositories. Set it in the panel, never in Git. |
+| `ACCESS_TOKEN`             | GitHub token with `contents:read`. Required by the installer for public and private repositories; also used for runtime updates. Set it in the panel. |
 | `AUTO_UPDATE`              | Update the release on restart when set to `1`. Default `0`.                                              |
 | `MAIN_FILE`                | Entrypoint file. Default `index.js` for Node.js and `app.py` for Python.                                 |
 | `NODE_ARGS`                | Extra arguments for the Node.js fallback entrypoint.                                                     |
@@ -97,7 +118,8 @@ installer/updater downloads that release asset.
 
 - The release repository must publish GitHub Releases with the configured
   asset.
-- The asset must be a `.tar.gz` or `.tgz` archive.
+- The asset must be a `.tar.gz` or `.tgz` archive containing only regular
+  files and directories (no symlinks, hardlinks, absolute paths or `..`).
 - Node.js eggs use Debian Trixie and the Python 3.13 egg uses Debian Bookworm
   for both install and runtime, matching the Pelican runtime images so the `gh`
   binary copied during install is compatible. Keep this compatibility if you
@@ -112,6 +134,9 @@ installer/updater downloads that release asset.
   in this repository.
 - `ACCESS_TOKEN` is only referenced by the install and startup commands; its
   value is provided by the server owner.
+- Python update staging and backups live in a private temporary directory under
+  `.pelican/` and are removed on success or failure; the release cannot write
+  into `.pelican/`, `.env` or `data/`.
 - `gh` configuration is stored in `.pelican/gh-config`; the token is passed
   through the environment and is not written to the repository.
 
@@ -120,10 +145,12 @@ installer/updater downloads that release asset.
 ```bash
 npm install
 npm run validate
+npm run test:python-release
 ```
 
-The validator checks the YAML, shell syntax, variable contract and shared
-scripts for the Node.js and Python eggs.
+`npm run validate` checks the YAML, shell syntax, variable contract and shared
+scripts for the Node.js and Python eggs, then runs the synthetic Python release
+tests. `npm run test:python-release` runs those Python contract tests alone.
 
 Based on the Pelican generic Node.js egg and Python egg from
 `pelican-eggs/generic` (MIT). The Python egg adapts the upstream Git/pip flow to

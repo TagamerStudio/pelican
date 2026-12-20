@@ -14,6 +14,18 @@
   the install container and runtime image.
 - Extended the validator to discover Python eggs and check their variables,
   startup command, image pin and shared installer.
+- Made Python install/update transactional: private staging under `.pelican/`,
+  archive validation, backup and rollback of affected top-level application
+  paths, atomic release marker, and explicit tar exclusions that protect
+  `.env`, `data/` and `.pelican/` (including `.pelican/gh` and the CA bundle).
+- Rejects symlinks, hardlinks, absolute paths and `..` entries before
+  extraction, and cleans temporary files on download, validation or promotion
+  failure while keeping the previous release running.
+- Added reusable synthetic Python release contract tests
+  (`scripts/test-python-release.mjs`), wired into `npm run validate`.
+- Documented mandatory installer token, Python dependency expectations,
+  rollback behavior (`AUTO_UPDATE=1` or reinstall), and the transactional
+  release contract.
 
 ## 2026-12-15
 
