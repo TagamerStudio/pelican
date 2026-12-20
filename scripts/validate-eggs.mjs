@@ -5,32 +5,137 @@ import path from "node:path";
 import YAML from "yaml";
 
 const root = process.cwd();
-const eggDirectories = fs
+const eggs = fs
   .readdirSync(root, { withFileTypes: true })
-  .filter((entry) => entry.isDirectory() && /^nodejs-\d+$/.test(entry.name))
-  .map((entry) => entry.name)
-  .sort();
+  .filter((entry) => entry.isDirectory())
+  .map((entry) => {
+    const nodeMatch = /^nodejs-(\d+)$/.exec(entry.name);
+    if (nodeMatch) {
+      return { directory: entry.name, family: "nodejs", version: nodeMatch[1] };
+    }
+    const pythonMatch = /^python-(\d+\.\d+)$/.exec(entry.name);
+    if (pythonMatch) {
+      return {
+        directory: entry.name,
+        family: "python",
+        version: pythonMatch[1],
+      };
+    }
+    return null;
+  })
+  .filter(Boolean)
+  .sort((left, right) => left.directory.localeCompare(right.directory));
 
-assert.ok(eggDirectories.length > 0, "no nodejs-* egg directories found");
+assert.ok(eggs.length > 0, "no egg directories found");
 
-const requiredVariables = [
+const commonRequiredVariables = [
   "ACCESS_TOKEN",
   "AUTO_UPDATE",
   "MAIN_FILE",
-  "NODE_ARGS",
   "RELEASE_ASSET",
   "RELEASE_REPO",
   "RELEASE_STRIP_COMPONENTS",
   "RELEASE_TAG",
 ];
-const forbiddenVariables = [
+const commonForbiddenVariables = [
   "BRANCH",
   "GIT_ADDRESS",
-  "NODE_PACKAGES",
-  "UNNODE_PACKAGES",
   "USERNAME",
   "USER_UPLOAD",
 ];
+
+const families = {
+  nodejs: {
+    argsVariable: "NODE_ARGS",
+    defaultMainFile: "index.js",
+    forbiddenVariables: ["NODE_PACKAGES", "UNNODE_PACKAGES"],
+    imageRegex: (version) => new RegExp(`nodejs_${version}$`),
+    installContainerRegex: (version) => new RegExp(`^node:${version}-`),
+    validateStartup(startup, file) {
+      assert.ok(
+        startup.includes("npm start"),
+        `${file}: startup command must prefer npm start`,
+      );
+      assert.ok(
+        startup.includes("NODE_ARGS"),
+        `${file}: startup command must use NODE_ARGS`,
+      );
+      assert.ok(
+        startup.includes("exec node"),
+        `${file}: startup command must execute node explicitly`,
+      );
+    },
+  },
+  python: {
+    argsVariable: "PY_ARGS",
+    defaultMainFile: "app.py",
+    forbiddenVariables: ["PY_FILE", "PY_PACKAGES", "REQUIREMENTS_FILE"],
+    imageRegex: (version) =>
+      new RegExp(`python_${version.replaceAll(".", "\\.")}$`),
+    installContainerRegex: (version) => new RegExp(`^python:${version.replaceAll(".", "\\.")}-`),
+    validateStartup(startup, file) {
+      assert.ok(
+        startup.includes("exec python"),
+        `${file}: startup command must execute python explicitly`,
+      );
+      assert.ok(
+        startup.includes('"/home/container/${MAIN_FILE:-app.py}"'),
+        `${file}: startup command must run MAIN_FILE with app.py default`,
+      );
+      assert.ok(
+        startup.includes("PY_ARGS"),
+        `${file}: startup command must use PY_ARGS`,
+      );
+      assert.ok(
+        !startup.includes("npm"),
+        `${file}: startup command must not use npm`,
+      );
+      assert.ok(
+        !startup.includes("pip "),
+        `${file}: startup command must not install packages with pip`,
+      );
+    },
+  },
+};
+
+const protectedExcludePatterns = [
+  ".env",
+  "./.env",
+  "data",
+  "data/*",
+  "./data",
+  "./data/*",
+  ".pelican",
+  ".pelican/*",
+  "./.pelican",
+  "./.pelican/*",
+];
+
+function assertReleaseTransaction(label, script) {
+  for (const pattern of protectedExcludePatterns) {
+    assert.ok(
+      script.includes(`--exclude=${pattern}`) ||
+        script.includes(`--exclude="${pattern}"`),
+      `${label}: must explicitly exclude ${pattern} from tar extraction`,
+    );
+  }
+  assert.ok(
+    script.includes("mktemp -d"),
+    `${label}: must use a private temporary work directory`,
+  );
+  assert.ok(
+    script.includes("trap "),
+    `${label}: must clean temporary files with trap`,
+  );
+  assert.ok(
+    script.includes("tar -tzf") && script.includes("tar -tvzf"),
+    `${label}: must validate archive listing and entry types before extraction`,
+  );
+  assert.ok(
+    script.includes("release-version.tmp"),
+    `${label}: must write release-version atomically`,
+  );
+}
 
 function assertShellSyntax(label, script) {
   try {
@@ -45,13 +150,18 @@ function assertShellSyntax(label, script) {
 }
 
 const uuids = new Set();
-let sharedInstallScript;
-let sharedStartupCommand;
+const sharedInstallScripts = new Map();
+const sharedStartupCommands = new Map();
 
-for (const directory of eggDirectories) {
-  const file = path.join(root, directory, "egg.yaml");
+for (const spec of eggs) {
+  const file = path.join(root, spec.directory, "egg.yaml");
   const egg = YAML.parse(fs.readFileSync(file, "utf8"));
-  const expectedMajor = Number(directory.slice("nodejs-".length));
+  const family = families[spec.family];
+  const requiredVariables = [...commonRequiredVariables, family.argsVariable];
+  const forbiddenVariables = [
+    ...commonForbiddenVariables,
+    ...family.forbiddenVariables,
+  ];
 
   assert.equal(
     egg.meta?.version,
@@ -60,7 +170,7 @@ for (const directory of eggDirectories) {
   );
   assert.equal(
     egg.meta?.update_url,
-    `https://raw.githubusercontent.com/TagamerStudio/pelican-eggs/main/${directory}/egg.yaml`,
+    `https://raw.githubusercontent.com/TagamerStudio/pelican-eggs/main/${spec.directory}/egg.yaml`,
     `${file}: meta.update_url is incorrect`,
   );
   assert.ok(egg.name, `${file}: name is required`);
@@ -83,15 +193,15 @@ for (const directory of eggDirectories) {
   const [imageName, imageUrl] = dockerImages[0];
   assert.match(
     String(imageUrl),
-    new RegExp(`nodejs_${expectedMajor}$`),
-    `${file}: runtime image must be Node ${expectedMajor}`,
+    family.imageRegex(spec.version),
+    `${file}: runtime image must match ${spec.family} ${spec.version}`,
   );
 
   const installContainer = String(egg.scripts?.installation?.container ?? "");
   assert.match(
     installContainer,
-    new RegExp(`^node:${expectedMajor}-`),
-    `${file}: install container must match Node ${expectedMajor}`,
+    family.installContainerRegex(spec.version),
+    `${file}: install container must match ${spec.family} ${spec.version}`,
   );
   assert.equal(
     egg.scripts?.installation?.entrypoint,
@@ -105,22 +215,20 @@ for (const directory of eggDirectories) {
     !install.includes("\r"),
     `${file}: install script contains CR characters`,
   );
-  assert.ok(
-    !install.includes("git clone"),
-    `${file}: install script must not clone Git repositories`,
-  );
-  assert.ok(
-    !install.includes("npm ci"),
-    `${file}: install script must not run npm ci`,
-  );
-  assert.ok(
-    !install.includes("npm install"),
-    `${file}: install script must not run npm install`,
-  );
-  assert.ok(
-    !install.includes("npm run build"),
-    `${file}: install script must not build the application`,
-  );
+  for (const forbidden of [
+    "git clone",
+    "git pull",
+    "npm ci",
+    "npm install",
+    "npm run build",
+    "pip install",
+    "pip3 install",
+  ]) {
+    assert.ok(
+      !install.includes(forbidden),
+      `${file}: install script must not contain ${forbidden}`,
+    );
+  }
   assert.ok(
     install.includes("ca-certificates"),
     `${file}: install script must install ca-certificates`,
@@ -141,8 +249,9 @@ for (const directory of eggDirectories) {
     install.includes("SSL_CERT_FILE"),
     `${file}: install script must use the copied CA bundle for gh`,
   );
-  assert.ok(
-    install.includes("gh release download"),
+  assert.match(
+    install,
+    /gh["']?\s+release download/,
     `${file}: install script must download a GitHub release asset`,
   );
   assert.ok(
@@ -150,9 +259,20 @@ for (const directory of eggDirectories) {
     `${file}: install script must extract the release asset`,
   );
   assert.ok(
+    install.includes("RELEASE_TAG"),
+    `${file}: install script must use RELEASE_TAG`,
+  );
+  assert.ok(
+    install.includes("RELEASE_STRIP_COMPONENTS"),
+    `${file}: install script must use RELEASE_STRIP_COMPONENTS`,
+  );
+  assert.ok(
     install.includes("release-version"),
     `${file}: install script must write the release marker`,
   );
+  if (spec.family === "python") {
+    assertReleaseTransaction(`${file} install script`, install);
+  }
   assertShellSyntax(`${file} install script`, install);
 
   const startup = egg.startup_commands?.Default;
@@ -181,6 +301,10 @@ for (const directory of eggDirectories) {
     `${file}: startup command must use RELEASE_ASSET`,
   );
   assert.ok(
+    startup.includes("RELEASE_TAG"),
+    `${file}: startup command must use RELEASE_TAG`,
+  );
+  assert.ok(
     startup.includes(".pelican/ca-certificates.crt"),
     `${file}: startup command must use the copied CA bundle`,
   );
@@ -188,8 +312,9 @@ for (const directory of eggDirectories) {
     startup.includes("SSL_CERT_FILE"),
     `${file}: startup command must set SSL_CERT_FILE for gh`,
   );
-  assert.ok(
-    startup.includes("gh release download"),
+  assert.match(
+    startup,
+    /gh["']?\s+release download/,
     `${file}: startup command must download release assets`,
   );
   assert.ok(
@@ -197,21 +322,25 @@ for (const directory of eggDirectories) {
     `${file}: startup command must extract release assets`,
   );
   assert.ok(
-    startup.includes("npm start"),
-    `${file}: startup command must prefer npm start`,
-  );
-  assert.ok(
     startup.includes("MAIN_FILE"),
     `${file}: startup command must use MAIN_FILE as fallback`,
   );
-  assert.ok(
-    !startup.includes("git clone"),
-    `${file}: startup command must not clone Git repositories`,
-  );
-  assert.ok(
-    !startup.includes("npm run build"),
-    `${file}: startup command must not build the application`,
-  );
+  for (const forbidden of [
+    "git clone",
+    "git pull",
+    "npm run build",
+    "pip install",
+    "pip3 install",
+  ]) {
+    assert.ok(
+      !startup.includes(forbidden),
+      `${file}: startup command must not contain ${forbidden}`,
+    );
+  }
+  family.validateStartup(startup, file);
+  if (spec.family === "python") {
+    assertReleaseTransaction(`${file} startup command`, startup);
+  }
   assertShellSyntax(`${file} startup command`, startup);
 
   const done = egg.config?.startup?.done;
@@ -223,10 +352,24 @@ for (const directory of eggDirectories) {
     done.includes("Ready in"),
     `${file}: config.startup.done must include Ready in`,
   );
+  assert.ok(
+    done.includes("Listening on"),
+    `${file}: config.startup.done must include Listening on`,
+  );
+  if (spec.family === "python") {
+    assert.ok(
+      done.includes("Listening at"),
+      `${file}: config.startup.done must include Listening at for gunicorn`,
+    );
+  }
 
   assert.ok(Array.isArray(egg.variables), `${file}: variables must be a list`);
-  const variableNames = new Set(
-    egg.variables.map((variable) => variable.env_variable),
+  const variables = egg.variables;
+  const variableNames = new Set(variables.map((variable) => variable.env_variable));
+  assert.equal(
+    variableNames.size,
+    variables.length,
+    `${file}: variable names must be unique`,
   );
   for (const name of requiredVariables) {
     assert.ok(variableNames.has(name), `${file}: ${name} variable is required`);
@@ -238,7 +381,7 @@ for (const directory of eggDirectories) {
     );
   }
   const defaults = Object.fromEntries(
-    egg.variables.map((variable) => [
+    variables.map((variable) => [
       variable.env_variable,
       variable.default_value,
     ]),
@@ -255,32 +398,57 @@ for (const directory of eggDirectories) {
   );
   assert.equal(
     defaults.MAIN_FILE,
-    "index.js",
-    `${file}: MAIN_FILE default must be index.js`,
+    family.defaultMainFile,
+    `${file}: MAIN_FILE default must be ${family.defaultMainFile}`,
   );
   assert.equal(
     defaults.RELEASE_STRIP_COMPONENTS,
     "0",
     `${file}: RELEASE_STRIP_COMPONENTS default must be 0`,
   );
+  assert.equal(
+    defaults[family.argsVariable],
+    "",
+    `${file}: ${family.argsVariable} default must be empty`,
+  );
+  const argsVariable = variables.find(
+    (variable) => variable.env_variable === family.argsVariable,
+  );
+  assert.ok(
+    argsVariable.rules?.includes("max:64"),
+    `${file}: ${family.argsVariable} must be limited to 64 characters`,
+  );
 
-  if (sharedInstallScript === undefined) sharedInstallScript = install;
-  else
+  const sharedInstallScript = sharedInstallScripts.get(spec.family);
+  if (sharedInstallScript === undefined) {
+    sharedInstallScripts.set(spec.family, install);
+  } else {
     assert.equal(
       install,
       sharedInstallScript,
-      `${file}: install script differs between eggs`,
+      `${file}: install script differs between ${spec.family} eggs`,
     );
+  }
 
-  if (sharedStartupCommand === undefined) sharedStartupCommand = startup;
-  else
+  const sharedStartupCommand = sharedStartupCommands.get(spec.family);
+  if (sharedStartupCommand === undefined) {
+    sharedStartupCommands.set(spec.family, startup);
+  } else {
     assert.equal(
       startup,
       sharedStartupCommand,
-      `${file}: startup command differs between eggs`,
+      `${file}: startup command differs between ${spec.family} eggs`,
     );
+  }
 
-  process.stdout.write(`ok ${directory} ${imageName}\n`);
+  process.stdout.write(`ok ${spec.directory} ${imageName}\n`);
 }
 
-process.stdout.write(`validated ${eggDirectories.length} eggs\n`);
+process.stdout.write(`validated ${eggs.length} eggs\n`);
+
+if (eggs.some((egg) => egg.family === "python")) {
+  execFileSync(process.execPath, ["scripts/test-python-release.mjs"], {
+    cwd: root,
+    stdio: "inherit",
+  });
+}

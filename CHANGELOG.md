@@ -1,5 +1,32 @@
 # Changelog
 
+## 2026-12-20
+
+- Added a generic Python 3.13 egg based on the `pelican-eggs/generic` Python
+  egg, adapted to GitHub Releases.
+- Python uses the same release-only contract as Node.js: `RELEASE_REPO`,
+  `RELEASE_ASSET`, `RELEASE_TAG`, `RELEASE_STRIP_COMPONENTS`, `ACCESS_TOKEN`
+  and `AUTO_UPDATE`, with `.env`, `data/` and `.pelican/` preserved.
+- Python starts with an explicit `python /home/container/$MAIN_FILE` command
+  (`app.py` by default, `PY_ARGS` optional) and never clones Git or runs
+  npm/pip at boot.
+- Kept the refreshed CA bundle handling and Debian base compatibility between
+  the install container and runtime image.
+- Extended the validator to discover Python eggs and check their variables,
+  startup command, image pin and shared installer.
+- Made Python install/update transactional: private staging under `.pelican/`,
+  archive validation, backup and rollback of affected top-level application
+  paths, atomic release marker, and explicit tar exclusions that protect
+  `.env`, `data/` and `.pelican/` (including `.pelican/gh` and the CA bundle).
+- Rejects symlinks, hardlinks, absolute paths and `..` entries before
+  extraction, and cleans temporary files on download, validation or promotion
+  failure while keeping the previous release running.
+- Added reusable synthetic Python release contract tests
+  (`scripts/test-python-release.mjs`), wired into `npm run validate`.
+- Documented mandatory installer token, Python dependency expectations,
+  rollback behavior (`AUTO_UPDATE=1` or reinstall), and the transactional
+  release contract.
+
 ## 2026-12-15
 
 - Install updates `ca-certificates` before installing `gh`.
