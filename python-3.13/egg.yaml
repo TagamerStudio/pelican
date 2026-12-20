@@ -14,7 +14,7 @@ docker_images:
   Python 3.13: ghcr.io/pelican-eggs/yolks:python_3.13
 file_denylist: {}
 startup_commands:
-  Default: 'set -euo pipefail; cd /home/container; if [ "${AUTO_UPDATE:-0}" = "1" ] && [ -x .pelican/gh ] && [ -n "${RELEASE_REPO:-}" ] && [ -n "${RELEASE_ASSET:-}" ]; then export GH_TOKEN="${ACCESS_TOKEN:-}"; export GH_CONFIG_DIR="/home/container/.pelican/gh-config"; export GH_NO_UPDATE_NOTIFIER=1; CERT=/home/container/.pelican/ca-certificates.crt; [ -f "$CERT" ] || CERT=/etc/ssl/certs/ca-certificates.crt; if [ "${RELEASE_TAG:-latest}" = "latest" ]; then TAG=$(SSL_CERT_FILE="$CERT" .pelican/gh release view --repo "${RELEASE_REPO}" --json tagName -q .tagName 2>/dev/null || true); else TAG="${RELEASE_TAG}"; fi; CURRENT=$(cat .pelican/release-version 2>/dev/null || true); if [ -n "${TAG}" ] && [ "${TAG}" != "${CURRENT}" ]; then if SSL_CERT_FILE="$CERT" .pelican/gh release download "${TAG}" --repo "${RELEASE_REPO}" --pattern "${RELEASE_ASSET}" --dir .pelican --clobber; then if tar -xzf ".pelican/${RELEASE_ASSET}" -C /home/container --strip-components="${RELEASE_STRIP_COMPONENTS:-0}"; then echo "${TAG}" > .pelican/release-version; else echo "release extraction failed; starting current version"; fi; rm -f ".pelican/${RELEASE_ASSET}"; else echo "release download failed; starting current version"; fi; fi; fi; exec python "/home/container/${MAIN_FILE:-app.py}" ${PY_ARGS:-}'
+  Default: 'set -euo pipefail; cd /home/container; VOL=/home/container; WORK=""; BACKUP=""; MARKER_TMP=""; PROMOTED=(); BACKED=(); cleanup_work() { if [ -n "${WORK:-}" ]; then rm -rf -- "$WORK" || true; WORK=""; fi; if [ -n "${MARKER_TMP:-}" ]; then rm -f -- "$MARKER_TMP" || true; MARKER_TMP=""; fi; }; rollback_release() { local n; for n in "${PROMOTED[@]}"; do rm -rf -- "$VOL/$n" || true; done; for n in "${BACKED[@]}"; do rm -rf -- "$VOL/$n" || true; mv -- "$BACKUP/$n" "$VOL/$n" || echo "failed to restore $n" >&2; done; PROMOTED=(); BACKED=(); }; install_release() { local tag="$1"; local asset="$2"; local main_path="${MAIN_FILE:-app.py}"; local asset_name="${asset##*/}"; local stage=""; local archive=""; local entry=""; local top_name=""; local rc=0; local -a entries=(); local -a top=(); if [ -z "$asset_name" ]; then echo "invalid RELEASE_ASSET" >&2; return 1; fi; case "$main_path" in ""|/*|../*|*/../*|*/..|..) echo "invalid MAIN_FILE" >&2; return 1 ;; esac; WORK="$(mktemp -d "$VOL/.pelican/update.XXXXXX")" || { echo "failed to create update directory" >&2; return 1; }; BACKUP="$WORK/backup"; stage="$WORK/stage"; archive="$WORK/$asset_name"; if ! mkdir -p -- "$stage" "$BACKUP"; then cleanup_work; return 1; fi; if ! SSL_CERT_FILE="$CERT" $VOL/.pelican/gh release download "$tag" --repo "$RELEASE_REPO" --pattern "$asset" --dir "$WORK" --clobber; then cleanup_work; return 2; fi; if [ ! -f "$archive" ]; then echo "release asset not found after download" >&2; cleanup_work; return 2; fi; if ! tar -tzf "$archive" > "$WORK/list"; then echo "release archive validation failed" >&2; cleanup_work; return 1; fi; if [ ! -s "$WORK/list" ]; then echo "release archive is empty" >&2; cleanup_work; return 1; fi; if ! LC_ALL=C tar -tvzf "$archive" > "$WORK/verbose"; then echo "release archive validation failed" >&2; cleanup_work; return 1; fi; if grep -qv ''^[-d]'' "$WORK/verbose"; then echo "release archive contains unsupported entries" >&2; cleanup_work; return 1; fi; if grep -Eq ''(^|/)\.\.(/|$)|^/'' "$WORK/list"; then echo "release archive contains unsafe paths" >&2; cleanup_work; return 1; fi; if ! tar -xzf "$archive" -C "$stage" --strip-components="${RELEASE_STRIP_COMPONENTS:-0}" --no-same-owner --no-same-permissions --exclude=.env --exclude=./.env --exclude=data --exclude="data/*" --exclude=./data --exclude="./data/*" --exclude=.pelican --exclude=".pelican/*" --exclude=./.pelican --exclude="./.pelican/*"; then echo "release extraction failed" >&2; cleanup_work; return 1; fi; if ! rm -rf -- "$stage/.env" "$stage/data" "$stage/.pelican"; then cleanup_work; return 1; fi; shopt -s nullglob dotglob; entries=("$stage"/*); if [ "${#entries[@]}" -eq 0 ] || [ ! -f "$stage/$main_path" ] || [ -L "$stage/$main_path" ]; then echo "release validation failed" >&2; cleanup_work; return 1; fi; top=(); for entry in "${entries[@]}"; do top_name="${entry##*/}"; case "$top_name" in .env|data|.pelican) continue ;; esac; if [ -L "$entry" ]; then echo "release contains symlink" >&2; cleanup_work; return 1; fi; top+=("$top_name"); done; if [ "${#top[@]}" -eq 0 ]; then echo "release has no application files" >&2; cleanup_work; return 1; fi; BACKED=(); PROMOTED=(); for name in "${top[@]}"; do if [ -e "$VOL/$name" ] || [ -L "$VOL/$name" ]; then if ! mv -- "$VOL/$name" "$BACKUP/$name"; then rollback_release; cleanup_work; return 1; fi; BACKED+=("$name"); fi; done; for name in "${top[@]}"; do if ! mv -- "$stage/$name" "$VOL/$name"; then rollback_release; cleanup_work; return 1; fi; PROMOTED+=("$name"); done; MARKER_TMP="$VOL/.pelican/release-version.tmp.$$"; if ! printf ''%s\n'' "$tag" > "$MARKER_TMP"; then rollback_release; cleanup_work; return 1; fi; if ! mv -f -- "$MARKER_TMP" "$VOL/.pelican/release-version"; then rollback_release; cleanup_work; return 1; fi; MARKER_TMP=""; cleanup_work; PROMOTED=(); BACKED=(); return 0; }; trap cleanup_work EXIT; if [ "${AUTO_UPDATE:-0}" = "1" ] && [ -x .pelican/gh ] && [ -n "${RELEASE_REPO:-}" ] && [ -n "${RELEASE_ASSET:-}" ]; then export GH_TOKEN="${ACCESS_TOKEN:-}"; export GH_CONFIG_DIR="/home/container/.pelican/gh-config"; export GH_NO_UPDATE_NOTIFIER=1; CERT=/home/container/.pelican/ca-certificates.crt; [ -f "$CERT" ] || CERT=/etc/ssl/certs/ca-certificates.crt; if [ "${RELEASE_TAG:-latest}" = "latest" ]; then TAG=$(SSL_CERT_FILE="$CERT" .pelican/gh release view --repo "${RELEASE_REPO}" --json tagName -q .tagName 2>/dev/null || true); else TAG="${RELEASE_TAG}"; fi; CURRENT=$(cat .pelican/release-version 2>/dev/null || true); if [ -n "${TAG}" ] && [ "${TAG}" != "${CURRENT}" ]; then if install_release "$TAG" "$RELEASE_ASSET"; then :; else RC=$?; if [ "$RC" = "2" ]; then echo "release download failed; starting current version"; else echo "release extraction failed; starting current version"; fi; fi; fi; fi; exec python "/home/container/${MAIN_FILE:-app.py}" ${PY_ARGS:-}'
 config:
   files: {}
   startup:
@@ -33,6 +33,87 @@ scripts:
       #!/bin/bash
       set -euo pipefail
 
+      VOL=/mnt/server
+      WORK=""
+      BACKUP=""
+      MARKER_TMP=""
+      PROMOTED=()
+      BACKED=()
+
+      cleanup_work() {
+      if [ -n "${WORK:-}" ]; then rm -rf -- "$WORK" || true; WORK=""; fi;
+      if [ -n "${MARKER_TMP:-}" ]; then rm -f -- "$MARKER_TMP" || true; MARKER_TMP=""; fi;
+      };
+      rollback_release() {
+      local n;
+      for n in "${PROMOTED[@]}"; do rm -rf -- "$VOL/$n" || true; done;
+      for n in "${BACKED[@]}"; do rm -rf -- "$VOL/$n" || true; mv -- "$BACKUP/$n" "$VOL/$n" || echo "failed to restore $n" >&2; done;
+      PROMOTED=();
+      BACKED=();
+      };
+      install_release() {
+      local tag="$1";
+      local asset="$2";
+      local main_path="${MAIN_FILE:-app.py}";
+      local asset_name="${asset##*/}";
+      local stage="";
+      local archive="";
+      local entry="";
+      local top_name="";
+      local rc=0;
+      local -a entries=();
+      local -a top=();
+      if [ -z "$asset_name" ]; then echo "invalid RELEASE_ASSET" >&2; return 1; fi;
+      case "$main_path" in ""|/*|../*|*/../*|*/..|..) echo "invalid MAIN_FILE" >&2; return 1 ;; esac;
+      WORK="$(mktemp -d "$VOL/.pelican/update.XXXXXX")" || { echo "failed to create update directory" >&2; return 1; };
+      BACKUP="$WORK/backup";
+      stage="$WORK/stage";
+      archive="$WORK/$asset_name";
+      if ! mkdir -p -- "$stage" "$BACKUP"; then cleanup_work; return 1; fi;
+      if ! SSL_CERT_FILE="$CERT" $VOL/.pelican/gh release download "$tag" --repo "$RELEASE_REPO" --pattern "$asset" --dir "$WORK" --clobber; then cleanup_work; return 2; fi;
+      if [ ! -f "$archive" ]; then echo "release asset not found after download" >&2; cleanup_work; return 2; fi;
+      if ! tar -tzf "$archive" > "$WORK/list"; then echo "release archive validation failed" >&2; cleanup_work; return 1; fi;
+      if [ ! -s "$WORK/list" ]; then echo "release archive is empty" >&2; cleanup_work; return 1; fi;
+      if ! LC_ALL=C tar -tvzf "$archive" > "$WORK/verbose"; then echo "release archive validation failed" >&2; cleanup_work; return 1; fi;
+      if grep -qv '^[-d]' "$WORK/verbose"; then echo "release archive contains unsupported entries" >&2; cleanup_work; return 1; fi;
+      if grep -Eq '(^|/)\.\.(/|$)|^/' "$WORK/list"; then echo "release archive contains unsafe paths" >&2; cleanup_work; return 1; fi;
+      if ! tar -xzf "$archive" -C "$stage" --strip-components="${RELEASE_STRIP_COMPONENTS:-0}" --no-same-owner --no-same-permissions --exclude=.env --exclude=./.env --exclude=data --exclude="data/*" --exclude=./data --exclude="./data/*" --exclude=.pelican --exclude=".pelican/*" --exclude=./.pelican --exclude="./.pelican/*"; then echo "release extraction failed" >&2; cleanup_work; return 1; fi;
+      if ! rm -rf -- "$stage/.env" "$stage/data" "$stage/.pelican"; then cleanup_work; return 1; fi;
+      shopt -s nullglob dotglob;
+      entries=("$stage"/*);
+      if [ "${#entries[@]}" -eq 0 ] || [ ! -f "$stage/$main_path" ] || [ -L "$stage/$main_path" ]; then echo "release validation failed" >&2; cleanup_work; return 1; fi;
+      top=();
+      for entry in "${entries[@]}"; do
+      top_name="${entry##*/}";
+      case "$top_name" in .env|data|.pelican) continue ;; esac;
+      if [ -L "$entry" ]; then echo "release contains symlink" >&2; cleanup_work; return 1; fi;
+      top+=("$top_name");
+      done;
+      if [ "${#top[@]}" -eq 0 ]; then echo "release has no application files" >&2; cleanup_work; return 1; fi;
+      BACKED=();
+      PROMOTED=();
+      for name in "${top[@]}"; do
+      if [ -e "$VOL/$name" ] || [ -L "$VOL/$name" ]; then
+      if ! mv -- "$VOL/$name" "$BACKUP/$name"; then rollback_release; cleanup_work; return 1; fi;
+      BACKED+=("$name");
+      fi;
+      done;
+      for name in "${top[@]}"; do
+      if ! mv -- "$stage/$name" "$VOL/$name"; then rollback_release; cleanup_work; return 1; fi;
+      PROMOTED+=("$name");
+      done;
+      MARKER_TMP="$VOL/.pelican/release-version.tmp.$$";
+      if ! printf '%s\n' "$tag" > "$MARKER_TMP"; then rollback_release; cleanup_work; return 1; fi;
+      if ! mv -f -- "$MARKER_TMP" "$VOL/.pelican/release-version"; then rollback_release; cleanup_work; return 1; fi;
+      MARKER_TMP="";
+      cleanup_work;
+      PROMOTED=();
+      BACKED=();
+      return 0;
+      };
+
+      trap cleanup_work EXIT
+
       apt update
       apt install -y ca-certificates gh tar
       update-ca-certificates
@@ -45,7 +126,8 @@ scripts:
       export GH_TOKEN="${ACCESS_TOKEN:-}"
       export GH_CONFIG_DIR="/tmp/gh-config"
       export GH_NO_UPDATE_NOTIFIER=1
-      export SSL_CERT_FILE="/mnt/server/.pelican/ca-certificates.crt"
+      CERT="/mnt/server/.pelican/ca-certificates.crt"
+      export SSL_CERT_FILE="$CERT"
 
       if [ -z "${RELEASE_REPO:-}" ] || [ -z "${RELEASE_ASSET:-}" ]; then
           echo "RELEASE_REPO and RELEASE_ASSET are required"
@@ -65,17 +147,11 @@ scripts:
           TAG="${RELEASE_TAG}"
       fi
 
-      /mnt/server/.pelican/gh release download "${TAG}" \
-          --repo "${RELEASE_REPO}" \
-          --pattern "${RELEASE_ASSET}" \
-          --dir /mnt/server/.pelican \
-          --clobber
+      if ! install_release "$TAG" "$RELEASE_ASSET"; then
+          echo "release install failed; current files left intact" >&2
+          exit 1
+      fi
 
-      tar -xzf "/mnt/server/.pelican/${RELEASE_ASSET}" -C /mnt/server \
-          --strip-components="${RELEASE_STRIP_COMPONENTS:-0}"
-
-      rm -f "/mnt/server/.pelican/${RELEASE_ASSET}"
-      printf '%s\n' "${TAG}" > /mnt/server/.pelican/release-version
       echo "installed ${TAG}"
     container: python:3.13-slim-bookworm
     entrypoint: bash
@@ -102,7 +178,7 @@ variables:
       - boolean
     sort: 2
   - name: GitHub Access Token
-    description: GitHub token with contents:read access to read releases. Required for private repositories.
+    description: GitHub token with contents:read access to read releases. Required by the installer and runtime updates for public and private repositories.
     env_variable: ACCESS_TOKEN
     default_value: ""
     user_viewable: true
