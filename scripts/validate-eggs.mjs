@@ -72,7 +72,7 @@ const families = {
     forbiddenVariables: ["PY_FILE", "PY_PACKAGES", "REQUIREMENTS_FILE"],
     imageRegex: (version) =>
       new RegExp(`python_${version.replaceAll(".", "\\.")}$`),
-    installContainerRegex: (version) => new RegExp(`^python:${version}-`),
+    installContainerRegex: (version) => new RegExp(`^python:${version.replaceAll(".", "\\.")}-`),
     validateStartup(startup, file) {
       assert.ok(
         startup.includes("exec python"),
@@ -98,6 +98,45 @@ const families = {
   },
 };
 
+const protectedExcludePatterns = [
+  ".env",
+  "./.env",
+  "data",
+  "data/*",
+  "./data",
+  "./data/*",
+  ".pelican",
+  ".pelican/*",
+  "./.pelican",
+  "./.pelican/*",
+];
+
+function assertReleaseTransaction(label, script) {
+  for (const pattern of protectedExcludePatterns) {
+    assert.ok(
+      script.includes(`--exclude=${pattern}`) ||
+        script.includes(`--exclude="${pattern}"`),
+      `${label}: must explicitly exclude ${pattern} from tar extraction`,
+    );
+  }
+  assert.ok(
+    script.includes("mktemp -d"),
+    `${label}: must use a private temporary work directory`,
+  );
+  assert.ok(
+    script.includes("trap "),
+    `${label}: must clean temporary files with trap`,
+  );
+  assert.ok(
+    script.includes("tar -tzf") && script.includes("tar -tvzf"),
+    `${label}: must validate archive listing and entry types before extraction`,
+  );
+  assert.ok(
+    script.includes("release-version.tmp"),
+    `${label}: must write release-version atomically`,
+  );
+}
+
 function assertShellSyntax(label, script) {
   try {
     execFileSync("bash", ["-n"], {
@@ -111,7 +150,7 @@ function assertShellSyntax(label, script) {
 }
 
 const uuids = new Set();
-let sharedInstallScript;
+const sharedInstallScripts = new Map();
 const sharedStartupCommands = new Map();
 
 for (const spec of eggs) {
@@ -210,8 +249,9 @@ for (const spec of eggs) {
     install.includes("SSL_CERT_FILE"),
     `${file}: install script must use the copied CA bundle for gh`,
   );
-  assert.ok(
-    install.includes("gh release download"),
+  assert.match(
+    install,
+    /gh["']?\s+release download/,
     `${file}: install script must download a GitHub release asset`,
   );
   assert.ok(
@@ -230,6 +270,9 @@ for (const spec of eggs) {
     install.includes("release-version"),
     `${file}: install script must write the release marker`,
   );
+  if (spec.family === "python") {
+    assertReleaseTransaction(`${file} install script`, install);
+  }
   assertShellSyntax(`${file} install script`, install);
 
   const startup = egg.startup_commands?.Default;
@@ -269,8 +312,9 @@ for (const spec of eggs) {
     startup.includes("SSL_CERT_FILE"),
     `${file}: startup command must set SSL_CERT_FILE for gh`,
   );
-  assert.ok(
-    startup.includes("gh release download"),
+  assert.match(
+    startup,
+    /gh["']?\s+release download/,
     `${file}: startup command must download release assets`,
   );
   assert.ok(
@@ -294,6 +338,9 @@ for (const spec of eggs) {
     );
   }
   family.validateStartup(startup, file);
+  if (spec.family === "python") {
+    assertReleaseTransaction(`${file} startup command`, startup);
+  }
   assertShellSyntax(`${file} startup command`, startup);
 
   const done = egg.config?.startup?.done;
@@ -372,13 +419,16 @@ for (const spec of eggs) {
     `${file}: ${family.argsVariable} must be limited to 64 characters`,
   );
 
-  if (sharedInstallScript === undefined) sharedInstallScript = install;
-  else
+  const sharedInstallScript = sharedInstallScripts.get(spec.family);
+  if (sharedInstallScript === undefined) {
+    sharedInstallScripts.set(spec.family, install);
+  } else {
     assert.equal(
       install,
       sharedInstallScript,
-      `${file}: install script differs between eggs`,
+      `${file}: install script differs between ${spec.family} eggs`,
     );
+  }
 
   const sharedStartupCommand = sharedStartupCommands.get(spec.family);
   if (sharedStartupCommand === undefined) {
@@ -395,3 +445,10 @@ for (const spec of eggs) {
 }
 
 process.stdout.write(`validated ${eggs.length} eggs\n`);
+
+if (eggs.some((egg) => egg.family === "python")) {
+  execFileSync(process.execPath, ["scripts/test-python-release.mjs"], {
+    cwd: root,
+    stdio: "inherit",
+  });
+}
