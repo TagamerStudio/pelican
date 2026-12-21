@@ -1,5 +1,24 @@
 # Changelog
 
+## 2026-12-21
+
+- Added a top-level release manifest at `.pelican/release-entries` for all
+  eggs. Updates remove top-level entries from the previous manifest that are
+  absent from the new release, preserve unmanaged root files and reserved
+  paths, and restore both entries and the previous manifest on rollback.
+- Made manifest and release marker writes atomic and kept temporary paths
+  under `.pelican/`; legacy volumes without a manifest bootstrap it on the
+  next successful update without deleting unknown files.
+- Extended transactional staging, archive validation, reserved-path exclusions,
+  backup, manifest cleanup and rollback to the Node.js 24 and 26 eggs. Node.js
+  releases preserve nested symlinks while top-level symlinks, hardlinks,
+  absolute paths and `..` entries are rejected.
+- Added synthetic Node.js release contract tests and expanded Python tests for
+  removed top-level entries, rollback restoration, unmanaged files, legacy
+  manifests and corrupt manifests.
+- Extended the egg validator to require the transactional manifest contract in
+  install and startup scripts of every egg.
+
 ## 2026-12-20
 
 - Added a generic Python 3.13 egg based on the `pelican-eggs/generic` Python

@@ -304,6 +304,7 @@ function assertProtectedState(expectedGh, expectedCa) {
     readFile(path.join(volume, ".pelican/sentinel.txt")),
     "LOCAL_PELICAN\n",
   );
+  assert.equal(readFile(path.join(volume, "operator-note.txt")), "KEEP\n");
   assert.equal(fs.existsSync(path.join(volume, "data/evil.txt")), false);
   assert.equal(fs.existsSync(path.join(volume, ".pelican/evil.txt")), false);
   assert.equal(readFile(path.join(volume, ".pelican/gh")), expectedGh);
@@ -313,13 +314,22 @@ function assertProtectedState(expectedGh, expectedCa) {
   );
 }
 
+function assertManifest(entries) {
+  assert.equal(
+    readFile(path.join(volume, ".pelican/release-entries")),
+    `${[...entries].sort().join("\n")}\n`,
+  );
+}
+
 function assertNoTemporaryState() {
   const pelican = path.join(volume, ".pelican");
   const leftovers = fs
     .readdirSync(pelican)
     .filter(
       (name) =>
-        name.startsWith("update.") || name.startsWith("release-version.tmp."),
+        name.startsWith("update.") ||
+        name.startsWith("release-version.tmp.") ||
+        name.startsWith("release-entries.tmp."),
     );
   assert.deepEqual(leftovers, [], `temporary files left behind: ${leftovers}`);
 }
@@ -350,6 +360,7 @@ try {
   writeFile(path.join(volume, ".env"), "LOCAL_ENV\n");
   writeFile(path.join(volume, "data/keep.txt"), "LOCAL_DATA\n");
   writeFile(path.join(volume, "data/x.txt"), "LOCAL_X\n");
+  writeFile(path.join(volume, "operator-note.txt"), "KEEP\n");
   writeFile(path.join(volume, ".pelican/sentinel.txt"), "LOCAL_PELICAN\n");
   writeFile(path.join(volume, ".pelican/gh"), "OLD_GH\n");
   writeFile(path.join(volume, ".pelican/ca-certificates.crt"), "OLD_CA\n");
@@ -369,6 +380,7 @@ try {
     readFile(path.join(volume, ".pelican/release-version")),
     "v1.0.0\n",
   );
+  assertManifest(["app.py"]);
   assertProtectedState(fakeGh, "SYNTHETIC_CA\n");
   assertNoTemporaryState();
 
@@ -413,6 +425,7 @@ try {
     readFile(path.join(volume, ".pelican/release-version")),
     "v1.1.0\n",
   );
+  assertManifest(["app.py", "custom.py"]);
   assertProtectedState(fakeGh, "SYNTHETIC_CA\n");
   assertNoTemporaryState();
 
@@ -449,6 +462,8 @@ try {
     readFile(path.join(volume, ".pelican/release-version")),
     "v1.0.0\n",
   );
+  assert.equal(fs.existsSync(path.join(volume, "custom.py")), false);
+  assertManifest(["app.py"]);
   assertProtectedState(fakeGh, "SYNTHETIC_CA\n");
   assertNoTemporaryState();
 
@@ -728,6 +743,175 @@ try {
   assert.equal(
     readFile(path.join(volume, ".pelican/release-version")),
     "v1.4.0\n",
+  );
+  assertManifest(["app.py"]);
+  assertProtectedState(fakeGh, "SYNTHETIC_CA\n");
+  assertNoTemporaryState();
+
+  // 14b. A release that removes top-level entries deletes only previous
+  // manifest entries and preserves unmanaged files.
+  createArchive(
+    "v1.6.0",
+    "app-v1.6.0.tar.gz",
+    {
+      "app.py": appSource("v1.6.0"),
+      "obsolete.txt": "OBSOLETE\n",
+      "olddir/keep.txt": "OLD_DIR\n",
+    },
+    ["app.py", "obsolete.txt", "olddir"],
+  );
+  writeLatest("v1.6.0");
+  result = runStartup({
+    RELEASE_TAG: "latest",
+    RELEASE_ASSET: "app-v1.6.0.tar.gz",
+    AUTO_UPDATE: "1",
+    MAIN_FILE: "app.py",
+    PY_ARGS: "--add-old",
+  });
+  assertSuccess(result, "install release with removable entries");
+  assert.ok(
+    result.stdout.includes("Ready in 0.1s v1.6.0 args=['--add-old']"),
+    combined(result),
+  );
+  assert.equal(
+    readFile(path.join(volume, ".pelican/release-version")),
+    "v1.6.0\n",
+  );
+  assertManifest(["app.py", "obsolete.txt", "olddir"]);
+  assert.equal(readFile(path.join(volume, "obsolete.txt")), "OBSOLETE\n");
+  assert.equal(readFile(path.join(volume, "olddir/keep.txt")), "OLD_DIR\n");
+  assertProtectedState(fakeGh, "SYNTHETIC_CA\n");
+  assertNoTemporaryState();
+
+  // 14c. Promotion failure restores entries removed from the manifest set.
+  createArchive(
+    "v1.7.0",
+    "app-v1.7.0.tar.gz",
+    {
+      "app.py": appSource("v1.7.0"),
+      "fresh.txt": "FRESH\n",
+    },
+    ["app.py", "fresh.txt"],
+  );
+  writeLatest("v1.7.0");
+  result = runStartup(
+    {
+      RELEASE_TAG: "latest",
+      RELEASE_ASSET: "app-v1.7.0.tar.gz",
+      AUTO_UPDATE: "1",
+      MAIN_FILE: "app.py",
+      PY_ARGS: "--rollback-removal",
+    },
+    { FAIL_MV_TARGET: path.join(volume, "fresh.txt") },
+  );
+  assertSuccess(result, "promotion failure with removed entries rollback");
+  assert.ok(
+    combined(result).includes("simulated promotion failure"),
+    combined(result),
+  );
+  assert.ok(
+    result.stdout.includes("Ready in 0.1s v1.6.0 args=['--rollback-removal']"),
+    combined(result),
+  );
+  assert.equal(readFile(path.join(volume, "app.py")), appSource("v1.6.0"));
+  assert.equal(readFile(path.join(volume, "obsolete.txt")), "OBSOLETE\n");
+  assert.equal(readFile(path.join(volume, "olddir/keep.txt")), "OLD_DIR\n");
+  assert.equal(fs.existsSync(path.join(volume, "fresh.txt")), false);
+  assert.equal(
+    readFile(path.join(volume, ".pelican/release-version")),
+    "v1.6.0\n",
+  );
+  assertManifest(["app.py", "obsolete.txt", "olddir"]);
+  assertProtectedState(fakeGh, "SYNTHETIC_CA\n");
+  assertNoTemporaryState();
+
+  // 14d. Successful update removes only entries from the previous manifest.
+  result = runStartup({
+    RELEASE_TAG: "latest",
+    RELEASE_ASSET: "app-v1.7.0.tar.gz",
+    AUTO_UPDATE: "1",
+    MAIN_FILE: "app.py",
+    PY_ARGS: "--remove-old",
+  });
+  assertSuccess(result, "remove stale top-level entries");
+  assert.ok(
+    result.stdout.includes("Ready in 0.1s v1.7.0 args=['--remove-old']"),
+    combined(result),
+  );
+  assert.equal(fs.existsSync(path.join(volume, "obsolete.txt")), false);
+  assert.equal(fs.existsSync(path.join(volume, "olddir")), false);
+  assert.equal(readFile(path.join(volume, "fresh.txt")), "FRESH\n");
+  assert.equal(readFile(path.join(volume, "operator-note.txt")), "KEEP\n");
+  assert.equal(
+    readFile(path.join(volume, ".pelican/release-version")),
+    "v1.7.0\n",
+  );
+  assertManifest(["app.py", "fresh.txt"]);
+  assertProtectedState(fakeGh, "SYNTHETIC_CA\n");
+  assertNoTemporaryState();
+
+  // 14e. Legacy volumes without a manifest preserve unknown entries and
+  // bootstrap the manifest on the next successful update.
+  fs.rmSync(path.join(volume, ".pelican/release-entries"));
+  writeFile(path.join(volume, "legacy-note.txt"), "LEGACY\n");
+  createArchive(
+    "v1.8.0",
+    "app-v1.8.0.tar.gz",
+    { "app.py": appSource("v1.8.0") },
+    ["app.py"],
+  );
+  writeLatest("v1.8.0");
+  result = runStartup({
+    RELEASE_TAG: "latest",
+    RELEASE_ASSET: "app-v1.8.0.tar.gz",
+    AUTO_UPDATE: "1",
+    MAIN_FILE: "app.py",
+    PY_ARGS: "--legacy",
+  });
+  assertSuccess(result, "legacy update without manifest");
+  assert.ok(
+    result.stdout.includes("Ready in 0.1s v1.8.0 args=['--legacy']"),
+    combined(result),
+  );
+  assert.equal(readFile(path.join(volume, "fresh.txt")), "FRESH\n");
+  assert.equal(readFile(path.join(volume, "legacy-note.txt")), "LEGACY\n");
+  assert.equal(
+    readFile(path.join(volume, ".pelican/release-version")),
+    "v1.8.0\n",
+  );
+  assertManifest(["app.py"]);
+  assertProtectedState(fakeGh, "SYNTHETIC_CA\n");
+  assertNoTemporaryState();
+
+  // 14f. A corrupt manifest aborts before changing files.
+  writeFile(path.join(volume, ".pelican/release-entries"), "../escape\n");
+  createArchive(
+    "v1.9.0",
+    "app-v1.9.0.tar.gz",
+    { "app.py": appSource("v1.9.0") },
+    ["app.py"],
+  );
+  writeLatest("v1.9.0");
+  result = runStartup({
+    RELEASE_TAG: "latest",
+    RELEASE_ASSET: "app-v1.9.0.tar.gz",
+    AUTO_UPDATE: "1",
+    MAIN_FILE: "app.py",
+    PY_ARGS: "--corrupt-manifest",
+  });
+  assertSuccess(result, "corrupt manifest update");
+  assert.ok(
+    combined(result).includes("invalid release manifest entry"),
+    combined(result),
+  );
+  assert.ok(
+    result.stdout.includes("Ready in 0.1s v1.8.0 args=['--corrupt-manifest']"),
+    combined(result),
+  );
+  assert.equal(readFile(path.join(volume, "app.py")), appSource("v1.8.0"));
+  assert.equal(
+    readFile(path.join(volume, ".pelican/release-version")),
+    "v1.8.0\n",
   );
   assertProtectedState(fakeGh, "SYNTHETIC_CA\n");
   assertNoTemporaryState();
