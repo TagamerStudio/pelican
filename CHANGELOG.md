@@ -2,6 +2,22 @@
 
 ## 2026-12-21
 
+- Reorganized the repository into `eggs/` (Pelican eggs) and `yolks/` (runtime
+  image sources), updating `meta.update_url`, validator, tests, and docs.
+- Added the `postgres-18` egg in `PLCN_v3` format, migrated from
+  `ferreyr9/database`, using `ghcr.io/tagamerstudio/yolks:postgres_18`.
+- Added the PostgreSQL 18 yolk source and GitHub Actions workflow that builds
+  and publishes `ghcr.io/tagamerstudio/yolks:postgres_18` for `linux/amd64` and
+  `linux/arm64` on pushes, weekly schedule, and manual dispatch.
+- Fixed the PostgreSQL installer: current
+  `{{server.allocations.default.port}}` placeholder, idempotent data
+  initialization, `scram-sha-256` authentication, private temporary `--pwfile`
+  instead of process substitution, `postgres_db/run` ownership, UID/GID 1000
+  pinning, and no shared default `PGPASSWORD`.
+- Extended the egg validator for the PostgreSQL family and added
+  `scripts/test-postgres-egg.mjs` covering initial install, idempotent
+  reinstall, password handling, `pg_hba.conf`, startup, and missing-password
+  rejection.
 - Added a top-level release manifest at `.pelican/release-entries` for all
   eggs. Updates remove top-level entries from the previous manifest that are
   absent from the new release, preserve unmanaged root files and reserved

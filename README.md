@@ -1,25 +1,39 @@
 # Tagamer Pelican Eggs
 
-Generic Node.js and Python eggs for Pelican.
+Pelican eggs and runtime yolk images maintained by TagamerStudio.
 
-Each egg pins one runtime version. The install container and the runtime image use
-the same runtime family and base distribution, so native modules and the `gh`
-binary copied during install remain compatible with the runtime.
+The repository is split into `eggs/`, with `PLCN_v3` Pelican eggs, and `yolks/`,
+with the image sources published to `ghcr.io/tagamerstudio/yolks`.
 
 ## Eggs
 
-| Egg                 | Runtime    | Path                   |
-| ------------------- | ---------- | ---------------------- |
-| Tagamer Node.js 24  | Node.js 24 | `nodejs-24/egg.yaml`   |
-| Tagamer Node.js 26  | Node.js 26 | `nodejs-26/egg.yaml`   |
-| Tagamer Python 3.13 | Python 3.13 | `python-3.13/egg.yaml` |
+| Egg                    | Runtime        | Path                             |
+| ---------------------- | -------------- | -------------------------------- |
+| Tagamer Node.js 24     | Node.js 24     | `eggs/nodejs-24/egg.yaml`        |
+| Tagamer Node.js 26     | Node.js 26     | `eggs/nodejs-26/egg.yaml`        |
+| Tagamer Python 3.13    | Python 3.13    | `eggs/python-3.13/egg.yaml`      |
+| Tagamer PostgreSQL 18  | PostgreSQL 18  | `eggs/postgres-18/egg.yaml`      |
+
+## Yolks
+
+| Image                                    | Source                       | Workflow                                  |
+| ---------------------------------------- | ---------------------------- | ----------------------------------------- |
+| `ghcr.io/tagamerstudio/yolks:postgres_18` | `yolks/postgres-18/`       | `.github/workflows/yolks-postgres-18.yml` |
+
+Images are built for `linux/amd64` and `linux/arm64` on pushes to `main`, on a
+weekly schedule and by manual dispatch. The GHCR package must be public so
+Pelican nodes can pull the runtime image without registry credentials.
 
 ## Import
 
-Import `egg.yaml` from the Pelican Eggs page. The egg update URL points to the
-raw file in this repository, so the panel can check for updates.
+Import the `egg.yaml` file from the Pelican Eggs page. The egg update URL points
+to the raw file under `eggs/` in this repository, so the panel can check for
+updates. If an egg was imported before the move to `eggs/`, reimport it so the
+stored `update_url` changes to the new path.
 
-## Usage and releases
+## Application eggs: usage and releases
+
+The Node.js and Python eggs are release-only eggs.
 
 1. Publish a GitHub Release in the application repository with the asset named
    by `RELEASE_ASSET`. The asset must contain the application and its
@@ -35,7 +49,7 @@ raw file in this repository, so the panel can check for updates.
    restart. With `AUTO_UPDATE=0`, set the older tag and reinstall; a restart
    does not update.
 
-## Release contract
+### Release contract
 
 The eggs install and update a prebuilt release artifact from GitHub Releases.
 The installer never clones Git, runs npm or pip, or builds the application.
@@ -68,7 +82,7 @@ paths relative to the app or `PYTHONPATH`). The egg does not install
 requirements at boot or bundle a separate Python runtime. Node.js releases must
 include prebuilt `node_modules` or bundle their dependencies.
 
-## Install behavior
+### Install behavior
 
 - Installs/updates `ca-certificates`, `gh` and `tar` in the install container.
 - Copies the `gh` binary to `.pelican/gh` and the CA bundle to
@@ -76,15 +90,15 @@ include prebuilt `node_modules` or bundle their dependencies.
 - Resolves `RELEASE_TAG`; `latest` follows the newest GitHub release.
 - Downloads `RELEASE_ASSET` with `gh release download` and `ACCESS_TOKEN`
   using the copied CA bundle via `SSL_CERT_FILE`.
-- All eggs download to a private temporary directory, extract to staging,
-  reject unsafe archive entries, and promote application files with backup,
-  manifest tracking and rollback; `.env`, `data/`, and `.pelican/` are never
-  promoted.
+- All application eggs download to a private temporary directory, extract to
+  staging, reject unsafe archive entries, and promote application files with
+  backup, manifest tracking and rollback; `.env`, `data/`, and `.pelican/` are
+  never promoted.
 - Writes `.pelican/release-version` and `.pelican/release-entries` atomically
   into `/mnt/server/.pelican`.
 - Never runs Git, npm, pip, or an application build.
 
-## Startup behavior
+### Startup behavior
 
 - If `AUTO_UPDATE=1`, compares the selected release tag with
   `.pelican/release-version` and downloads/extracts the asset when it changed.
@@ -101,13 +115,13 @@ include prebuilt `node_modules` or bundle their dependencies.
 - The startup command is a single line because the Pelican yolk entrypoint
   evaluates `STARTUP` after flattening whitespace.
 
-## Rollback
+### Rollback
 
 Set `RELEASE_TAG` to an older release tag. When `AUTO_UPDATE=1`, the next
 restart downloads and installs that tag. When `AUTO_UPDATE=0`, reinstall the
 server; a restart alone keeps the current installed release.
 
-## Variables
+### Release variables
 
 | Variable                   | Description                                                                                              |
 | -------------------------- | -------------------------------------------------------------------------------------------------------- |
@@ -121,10 +135,38 @@ server; a restart alone keeps the current installed release.
 | `RELEASE_STRIP_COMPONENTS` | Number of leading path components to strip on extraction. Default `0`.                                   |
 | `RELEASE_TAG`              | Release tag to install, or `latest` to follow the newest GitHub release. Default `latest`.               |
 
+## PostgreSQL 18 egg
+
+The PostgreSQL egg is a database server egg, not a release-only application
+egg. It uses `ghcr.io/tagamerstudio/yolks:postgres_18` and installs with the
+matching `postgres:18-alpine` container.
+
+- Allocate a port to the server; the primary allocation port is written into
+  `postgres_db/postgresql.conf` as the PostgreSQL port.
+- Database files persist in `/home/container/postgres_db`. Reinstalling the
+  server preserves existing data: `initdb` only runs when `PG_VERSION` is
+  absent.
+- The installer initializes the cluster with `scram-sha-256`, creates the
+  `postgres_db/run` directory owned by the runtime UID/GID `1000`, and adds an
+  allow rule for remote connections in `pg_hba.conf`.
+- The startup command recreates `postgres_db/run` if needed and executes
+  `postgres -D /home/container/postgres_db/`.
+- Use a unique superuser password per server. The old shared default password
+  is not shipped; `PGPASSWORD` is required and editable before the first
+  install. Changing `PGPASSWORD` later does not change an existing database
+  role password; use `ALTER USER` inside PostgreSQL when rotating it.
+
+### PostgreSQL variables
+
+| Variable     | Description                                                                                              |
+| ------------ | -------------------------------------------------------------------------------------------------------- |
+| `PGUSER`     | PostgreSQL superuser name. Default `pelican`; not editable by the server owner.                          |
+| `PGPASSWORD` | PostgreSQL superuser password, 8 to 20 characters. Required and editable; no shared default is provided.  |
+
 ## Requirements
 
 - The release repository must publish GitHub Releases with the configured
-  asset.
+  asset for Node.js and Python eggs.
 - The asset must be a `.tar.gz` or `.tgz` archive; Python releases may contain
   only regular files and directories, while Node.js releases may also contain
   nested symlinks. Hardlinks, absolute paths, `..` entries and top-level
@@ -135,19 +177,26 @@ server; a restart alone keeps the current installed release.
   fork the eggs to another runtime.
 - Node.js 24 or 26 runtime pin, matching the egg, or Python 3.13 runtime pin,
   matching the egg.
+- PostgreSQL 18 needs a port allocation; at least 2 GB of RAM is recommended
+  for production workloads.
 
 ## Security
 
 - Never commit secrets, `.env` files or credentials.
 - Configure repository tokens and application secrets in the Pelican panel, not
   in this repository.
-- `ACCESS_TOKEN` is only referenced by the install and startup commands; its
-  value is provided by the server owner.
+- `ACCESS_TOKEN` is only referenced by the install and startup commands of the
+  application eggs; its value is provided by the server owner.
 - Update staging and backups live in a private temporary directory under
   `.pelican/` and are removed on success or failure; the release cannot write
   into `.pelican/`, `.env` or `data/`.
 - `gh` configuration is stored in `.pelican/gh-config`; the token is passed
   through the environment and is not written to the repository.
+- The PostgreSQL installer passes the superuser password to `initdb` through a
+  private temporary `--pwfile`, never through command arguments, and removes
+  the file on exit.
+- Use a unique PostgreSQL password for every server and restrict access to the
+  allocated port at the network/firewall level.
 
 ## Development
 
@@ -156,13 +205,16 @@ npm install
 npm run validate
 npm run test:python-release
 npm run test:node-release
+npm run test:postgres
 ```
 
-`npm run validate` checks the YAML, shell syntax, variable contract and shared
-scripts for the Node.js and Python eggs, then runs the synthetic Python and
-Node.js release tests. `npm run test:python-release` and
-`npm run test:node-release` run each contract suite alone.
+`npm run validate` checks the YAML, shell syntax, variable contracts, shared
+scripts, PostgreSQL yolk/workflow wiring, then runs the synthetic Python,
+Node.js and PostgreSQL contract tests. The individual `test:*` scripts run each
+suite alone.
 
 Based on the Pelican generic Node.js egg and Python egg from
-`pelican-eggs/generic` (MIT). The Python egg adapts the upstream Git/pip flow to
-the release-only contract.
+`pelican-eggs/generic` (MIT), the PostgreSQL egg from `pelican-eggs/database`
+(MIT), and the PostgreSQL yolk from `pelican-eggs/yolks` (MIT, see
+`yolks/LICENSE.md`). The Python egg adapts the upstream Git/pip flow to the
+release-only contract.

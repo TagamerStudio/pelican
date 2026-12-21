@@ -8,7 +8,7 @@ import YAML from "yaml";
 
 const repoRoot = process.cwd();
 const egg = YAML.parse(
-  fs.readFileSync(path.join(repoRoot, "python-3.13/egg.yaml"), "utf8"),
+  fs.readFileSync(path.join(repoRoot, "eggs/python-3.13/egg.yaml"), "utf8"),
 );
 const installRaw = egg.scripts.installation.script;
 const startupRaw = egg.startup_commands.Default;

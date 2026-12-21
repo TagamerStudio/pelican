@@ -1,0 +1,126 @@
+# Based on the pelican-eggs/database Postgres 18 egg and pelican-eggs/yolks (MIT).
+meta:
+  version: PLCN_v3
+  update_url: https://raw.githubusercontent.com/TagamerStudio/pelican-eggs/main/eggs/postgres-18/egg.yaml
+exported_at: 2026-12-21T00:00:00.000Z
+name: Tagamer PostgreSQL 18
+author: TagamerStudio
+uuid: 2a80cefc-b92b-4c17-8a55-46ccf3df52b5
+description: PostgreSQL 18 database server with persistent storage under /home/container/postgres_db.
+icon: null
+tags: {}
+features: {}
+docker_images:
+  PostgreSQL 18: ghcr.io/tagamerstudio/yolks:postgres_18
+file_denylist: {}
+startup_commands:
+  Default: 'mkdir -p /home/container/postgres_db/run && exec postgres -D /home/container/postgres_db/'
+config:
+  files:
+    postgres_db/postgresql.conf:
+      parser: file
+      find:
+        '#port =': 'port = {{server.allocations.default.port}}'
+        '#external_pid_file =': "external_pid_file = '/home/container/postgres_db/run/postgres.pid'"
+        '#unix_socket_directories =': "unix_socket_directories = '/home/container/postgres_db/run/'"
+  startup:
+    done:
+      - database system is ready to accept connections
+  logs: {}
+  stop: ^C
+scripts:
+  installation:
+    script: |-
+      #!/bin/bash
+      set -euo pipefail
+
+      VOLUME=/mnt/server
+      DATA_DIR="$VOLUME/postgres_db"
+      RUN_DIR="$DATA_DIR/run"
+      PG_UID=1000
+      PG_GID=1000
+      PW_FILE=""
+
+      cleanup() {
+        if [ -n "${PW_FILE:-}" ]; then
+          rm -f -- "$PW_FILE" || true
+        fi
+      }
+      trap cleanup EXIT
+
+      if [ -z "${PGUSER:-}" ]; then
+        echo "PGUSER is required" >&2
+        exit 1
+      fi
+      if [ -z "${PGPASSWORD:-}" ]; then
+        echo "PGPASSWORD is required" >&2
+        exit 1
+      fi
+      case "$PGPASSWORD" in
+        *$'\n'*|*$'\r'*) echo "PGPASSWORD must not contain newlines" >&2; exit 1 ;;
+      esac
+
+      if ! grep -q '^container:' /etc/group; then
+        addgroup -g "$PG_GID" container
+      fi
+      if ! id -u container >/dev/null 2>&1; then
+        adduser -D -u "$PG_UID" -G container -h /home/container container
+      fi
+
+      mkdir -p -- "$VOLUME"
+      chown -R "$PG_UID:$PG_GID" -- "$VOLUME"
+
+      if [ ! -f "$DATA_DIR/PG_VERSION" ]; then
+        PW_FILE="$(mktemp /tmp/pelican-pgpw.XXXXXX)"
+        chmod 600 "$PW_FILE"
+        printf '%s\n' "$PGPASSWORD" > "$PW_FILE"
+        chown "$PG_UID:$PG_GID" -- "$PW_FILE"
+        export PGUSER PW_FILE
+        su container -c 'initdb -D /mnt/server/postgres_db -A scram-sha-256 -U "$PGUSER" --pwfile="$PW_FILE" --encoding=UTF8'
+        rm -f -- "$PW_FILE"
+        PW_FILE=""
+      fi
+
+      mkdir -p -- "$RUN_DIR"
+      chown "$PG_UID:$PG_GID" -- "$RUN_DIR"
+
+      PG_HBA="$DATA_DIR/pg_hba.conf"
+      if [ ! -f "$PG_HBA" ]; then
+        echo "pg_hba.conf not found after initdb" >&2
+        exit 1
+      fi
+      if ! grep -q '^# Custom rules$' "$PG_HBA"; then
+        {
+          printf '\n# Custom rules\n'
+          printf 'host    all             all             0.0.0.0/0               scram-sha-256\n'
+        } >> "$PG_HBA"
+        chown "$PG_UID:$PG_GID" -- "$PG_HBA"
+      fi
+
+      echo "Done"
+    container: postgres:18-alpine
+    entrypoint: bash
+variables:
+  - name: Superuser Name
+    description: The username for the PostgreSQL superuser.
+    env_variable: PGUSER
+    default_value: pelican
+    user_viewable: true
+    user_editable: false
+    rules:
+      - required
+      - string
+      - max:20
+    sort: 1
+  - name: Superuser Password
+    description: Password for the PostgreSQL superuser. Use a unique password of 8 to 20 characters and set it before the first install. Changing it later does not update an existing database role.
+    env_variable: PGPASSWORD
+    default_value: ""
+    user_viewable: true
+    user_editable: true
+    rules:
+      - required
+      - string
+      - min:8
+      - max:20
+    sort: 2
