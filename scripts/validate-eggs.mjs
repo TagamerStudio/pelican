@@ -135,6 +135,18 @@ function assertReleaseTransaction(label, script) {
     script.includes("release-version.tmp"),
     `${label}: must write release-version atomically`,
   );
+  for (const marker of [
+    "install_release()",
+    "rollback_release()",
+    "release-entries",
+    "release-entries.tmp",
+    "old-release-entries",
+  ]) {
+    assert.ok(
+      script.includes(marker),
+      `${label}: must track and restore the top-level release manifest (${marker})`,
+    );
+  }
 }
 
 function assertShellSyntax(label, script) {
@@ -270,9 +282,7 @@ for (const spec of eggs) {
     install.includes("release-version"),
     `${file}: install script must write the release marker`,
   );
-  if (spec.family === "python") {
-    assertReleaseTransaction(`${file} install script`, install);
-  }
+  assertReleaseTransaction(`${file} install script`, install);
   assertShellSyntax(`${file} install script`, install);
 
   const startup = egg.startup_commands?.Default;
@@ -338,9 +348,7 @@ for (const spec of eggs) {
     );
   }
   family.validateStartup(startup, file);
-  if (spec.family === "python") {
-    assertReleaseTransaction(`${file} startup command`, startup);
-  }
+  assertReleaseTransaction(`${file} startup command`, startup);
   assertShellSyntax(`${file} startup command`, startup);
 
   const done = egg.config?.startup?.done;
@@ -448,6 +456,12 @@ process.stdout.write(`validated ${eggs.length} eggs\n`);
 
 if (eggs.some((egg) => egg.family === "python")) {
   execFileSync(process.execPath, ["scripts/test-python-release.mjs"], {
+    cwd: root,
+    stdio: "inherit",
+  });
+}
+if (eggs.some((egg) => egg.family === "nodejs")) {
+  execFileSync(process.execPath, ["scripts/test-node-release.mjs"], {
     cwd: root,
     stdio: "inherit",
   });
