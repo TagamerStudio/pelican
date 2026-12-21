@@ -5,13 +5,23 @@ import path from "node:path";
 import YAML from "yaml";
 
 const root = process.cwd();
-const eggs = fs
-  .readdirSync(root, { withFileTypes: true })
-  .filter((entry) => entry.isDirectory())
+const eggsRoot = path.join(root, "eggs");
+const yolksRoot = path.join(root, "yolks");
+const workflowsRoot = path.join(root, ".github", "workflows");
+
+const entries = fs
+  .readdirSync(eggsRoot, { withFileTypes: true })
+  .filter((entry) => entry.isDirectory());
+
+const eggs = entries
   .map((entry) => {
     const nodeMatch = /^nodejs-(\d+)$/.exec(entry.name);
     if (nodeMatch) {
-      return { directory: entry.name, family: "nodejs", version: nodeMatch[1] };
+      return {
+        directory: entry.name,
+        family: "nodejs",
+        version: nodeMatch[1],
+      };
     }
     const pythonMatch = /^python-(\d+\.\d+)$/.exec(entry.name);
     if (pythonMatch) {
@@ -21,11 +31,27 @@ const eggs = fs
         version: pythonMatch[1],
       };
     }
+    const postgresMatch = /^postgres-(\d+)$/.exec(entry.name);
+    if (postgresMatch) {
+      return {
+        directory: entry.name,
+        family: "postgres",
+        version: postgresMatch[1],
+      };
+    }
     return null;
   })
   .filter(Boolean)
   .sort((left, right) => left.directory.localeCompare(right.directory));
 
+assert.equal(
+  eggs.length,
+  entries.length,
+  `unrecognized egg directories: ${entries
+    .map((entry) => entry.name)
+    .filter((name) => !eggs.some((egg) => egg.directory === name))
+    .join(", ")}`,
+);
 assert.ok(eggs.length > 0, "no egg directories found");
 
 const commonRequiredVariables = [
@@ -72,7 +98,8 @@ const families = {
     forbiddenVariables: ["PY_FILE", "PY_PACKAGES", "REQUIREMENTS_FILE"],
     imageRegex: (version) =>
       new RegExp(`python_${version.replaceAll(".", "\\.")}$`),
-    installContainerRegex: (version) => new RegExp(`^python:${version.replaceAll(".", "\\.")}-`),
+    installContainerRegex: (version) =>
+      new RegExp(`^python:${version.replaceAll(".", "\\.")}-`),
     validateStartup(startup, file) {
       assert.ok(
         startup.includes("exec python"),
@@ -95,6 +122,14 @@ const families = {
         `${file}: startup command must not install packages with pip`,
       );
     },
+  },
+  postgres: {
+    imageRegex: (version) =>
+      new RegExp(`^ghcr\\.io/tagamerstudio/yolks:postgres_${version}$`),
+    installContainerRegex: (version) =>
+      new RegExp(`^postgres:${version}-alpine$`),
+    imageUrl: (version) =>
+      `ghcr.io/tagamerstudio/yolks:postgres_${version}`,
   },
 };
 
@@ -161,72 +196,13 @@ function assertShellSyntax(label, script) {
   }
 }
 
-const uuids = new Set();
-const sharedInstallScripts = new Map();
-const sharedStartupCommands = new Map();
-
-for (const spec of eggs) {
-  const file = path.join(root, spec.directory, "egg.yaml");
-  const egg = YAML.parse(fs.readFileSync(file, "utf8"));
-  const family = families[spec.family];
+function validateReleaseEgg(spec, egg, file, family, install, startup) {
   const requiredVariables = [...commonRequiredVariables, family.argsVariable];
   const forbiddenVariables = [
     ...commonForbiddenVariables,
     ...family.forbiddenVariables,
   ];
 
-  assert.equal(
-    egg.meta?.version,
-    "PLCN_v3",
-    `${file}: meta.version must be PLCN_v3`,
-  );
-  assert.equal(
-    egg.meta?.update_url,
-    `https://raw.githubusercontent.com/TagamerStudio/pelican-eggs/main/${spec.directory}/egg.yaml`,
-    `${file}: meta.update_url is incorrect`,
-  );
-  assert.ok(egg.name, `${file}: name is required`);
-  assert.ok(egg.author, `${file}: author is required`);
-  assert.ok(egg.description, `${file}: description is required`);
-  assert.match(
-    egg.uuid,
-    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
-    `${file}: uuid is invalid`,
-  );
-  assert.ok(!uuids.has(egg.uuid), `${file}: uuid is duplicated`);
-  uuids.add(egg.uuid);
-
-  const dockerImages = Object.entries(egg.docker_images ?? {});
-  assert.equal(
-    dockerImages.length,
-    1,
-    `${file}: exactly one docker image is required`,
-  );
-  const [imageName, imageUrl] = dockerImages[0];
-  assert.match(
-    String(imageUrl),
-    family.imageRegex(spec.version),
-    `${file}: runtime image must match ${spec.family} ${spec.version}`,
-  );
-
-  const installContainer = String(egg.scripts?.installation?.container ?? "");
-  assert.match(
-    installContainer,
-    family.installContainerRegex(spec.version),
-    `${file}: install container must match ${spec.family} ${spec.version}`,
-  );
-  assert.equal(
-    egg.scripts?.installation?.entrypoint,
-    "bash",
-    `${file}: install entrypoint must be bash`,
-  );
-
-  const install = egg.scripts?.installation?.script;
-  assert.ok(install, `${file}: install script is required`);
-  assert.ok(
-    !install.includes("\r"),
-    `${file}: install script contains CR characters`,
-  );
   for (const forbidden of [
     "git clone",
     "git pull",
@@ -283,21 +259,7 @@ for (const spec of eggs) {
     `${file}: install script must write the release marker`,
   );
   assertReleaseTransaction(`${file} install script`, install);
-  assertShellSyntax(`${file} install script`, install);
 
-  const startup = egg.startup_commands?.Default;
-  assert.ok(
-    typeof startup === "string" && startup.length > 0,
-    `${file}: startup command is required`,
-  );
-  assert.ok(
-    !startup.includes("\n"),
-    `${file}: startup command must be a single line`,
-  );
-  assert.ok(
-    !startup.includes("\r"),
-    `${file}: startup command contains CR characters`,
-  );
   assert.ok(
     startup.includes("AUTO_UPDATE"),
     `${file}: startup command must handle AUTO_UPDATE`,
@@ -349,13 +311,8 @@ for (const spec of eggs) {
   }
   family.validateStartup(startup, file);
   assertReleaseTransaction(`${file} startup command`, startup);
-  assertShellSyntax(`${file} startup command`, startup);
 
   const done = egg.config?.startup?.done;
-  assert.ok(
-    Array.isArray(done) && done.length > 0,
-    `${file}: config.startup.done is required`,
-  );
   assert.ok(
     done.includes("Ready in"),
     `${file}: config.startup.done must include Ready in`,
@@ -373,7 +330,9 @@ for (const spec of eggs) {
 
   assert.ok(Array.isArray(egg.variables), `${file}: variables must be a list`);
   const variables = egg.variables;
-  const variableNames = new Set(variables.map((variable) => variable.env_variable));
+  const variableNames = new Set(
+    variables.map((variable) => variable.env_variable),
+  );
   assert.equal(
     variableNames.size,
     variables.length,
@@ -426,6 +385,341 @@ for (const spec of eggs) {
     argsVariable.rules?.includes("max:64"),
     `${file}: ${family.argsVariable} must be limited to 64 characters`,
   );
+}
+
+function validatePostgresEgg(spec, egg, file, install, startup) {
+  const expectedStartup =
+    "mkdir -p /home/container/postgres_db/run && exec postgres -D /home/container/postgres_db/";
+  assert.equal(
+    startup,
+    expectedStartup,
+    `${file}: startup command must create the run directory and execute postgres`,
+  );
+  assert.ok(!startup.includes("\n"), `${file}: startup must be a single line`);
+  assert.ok(!startup.includes("\r"), `${file}: startup contains CR characters`);
+
+  for (const marker of [
+    "PG_UID=1000",
+    "PG_GID=1000",
+    "PG_VERSION",
+    "initdb",
+    "--pwfile",
+    "scram-sha-256",
+    "mktemp",
+    "trap ",
+    'su container -c',
+    'mkdir -p -- "$RUN_DIR"',
+    'chown "$PG_UID:$PG_GID" -- "$RUN_DIR"',
+    "# Custom rules",
+  ]) {
+    assert.ok(
+      install.includes(marker),
+      `${file}: install script must include ${marker}`,
+    );
+  }
+  assert.ok(
+    !install.includes("<("),
+    `${file}: install script must not rely on process substitution`,
+  );
+  assert.ok(
+    !install.includes("md5"),
+    `${file}: install script must use scram-sha-256 instead of md5`,
+  );
+  assert.ok(
+    !install.includes("gh release download"),
+    `${file}: database install script must not download release assets`,
+  );
+  assert.ok(
+    install.includes('chown -R "$PG_UID:$PG_GID" -- "$VOLUME"'),
+    `${file}: install script must fix volume ownership`,
+  );
+  assert.ok(
+    install.includes("PGPASSWORD"),
+    `${file}: install script must require a superuser password`,
+  );
+
+  const done = egg.config?.startup?.done;
+  assert.ok(
+    Array.isArray(done) &&
+      done.includes("database system is ready to accept connections"),
+    `${file}: config.startup.done must detect PostgreSQL readiness`,
+  );
+  assert.equal(
+    egg.config?.stop,
+    "^C",
+    `${file}: config.stop must remain ^C`,
+  );
+
+  const files = egg.config?.files;
+  assert.ok(
+    files && typeof files === "object" && !Array.isArray(files),
+    `${file}: config.files must be a mapping`,
+  );
+  const postgresConfig = files["postgres_db/postgresql.conf"];
+  assert.ok(postgresConfig, `${file}: postgresql.conf config entry is required`);
+  assert.equal(
+    postgresConfig.parser,
+    "file",
+    `${file}: postgresql.conf parser must be file`,
+  );
+  const find = postgresConfig.find;
+  assert.equal(
+    find?.["#port ="],
+    "port = {{server.allocations.default.port}}",
+    `${file}: postgres port must use server.allocations.default.port`,
+  );
+  assert.ok(
+    !JSON.stringify(find).includes("server.build"),
+    `${file}: config must not use the legacy server.build placeholder`,
+  );
+  assert.ok(
+    find?.["#external_pid_file ="]?.includes(
+      "/home/container/postgres_db/run/postgres.pid",
+    ),
+    `${file}: external_pid_file must point to postgres_db/run`,
+  );
+  assert.ok(
+    find?.["#unix_socket_directories ="]?.includes(
+      "/home/container/postgres_db/run/",
+    ),
+    `${file}: unix_socket_directories must point to postgres_db/run`,
+  );
+
+  assert.ok(Array.isArray(egg.variables), `${file}: variables must be a list`);
+  const variables = egg.variables;
+  const names = variables.map((variable) => variable.env_variable).sort();
+  assert.deepEqual(
+    names,
+    ["PGPASSWORD", "PGUSER"],
+    `${file}: variables must be exactly PGUSER and PGPASSWORD`,
+  );
+  const pgUser = variables.find(
+    (variable) => variable.env_variable === "PGUSER",
+  );
+  const pgPassword = variables.find(
+    (variable) => variable.env_variable === "PGPASSWORD",
+  );
+  assert.equal(pgUser.default_value, "pelican", `${file}: PGUSER default must be pelican`);
+  assert.equal(pgUser.user_editable, false, `${file}: PGUSER must not be user editable`);
+  for (const rule of ["required", "string", "max:20"]) {
+    assert.ok(pgUser.rules?.includes(rule), `${file}: PGUSER must include rule ${rule}`);
+  }
+  assert.equal(
+    pgPassword.default_value,
+    "",
+    `${file}: PGPASSWORD must not ship a shared default password`,
+  );
+  assert.equal(
+    pgPassword.user_editable,
+    true,
+    `${file}: PGPASSWORD must be editable before install`,
+  );
+  for (const rule of ["required", "string", "min:8", "max:20"]) {
+    assert.ok(
+      pgPassword.rules?.includes(rule),
+      `${file}: PGPASSWORD must include rule ${rule}`,
+    );
+  }
+
+  const yolkDir = path.join(yolksRoot, spec.directory);
+  const dockerfilePath = path.join(yolkDir, "Dockerfile");
+  const entrypointPath = path.join(yolkDir, "entrypoint.sh");
+  assert.ok(
+    fs.existsSync(dockerfilePath),
+    `${file}: missing yolk Dockerfile at ${dockerfilePath}`,
+  );
+  assert.ok(
+    fs.existsSync(entrypointPath),
+    `${file}: missing yolk entrypoint at ${entrypointPath}`,
+  );
+  const dockerfile = fs.readFileSync(dockerfilePath, "utf8");
+  assert.ok(
+    dockerfile.includes(
+      `FROM --platform=$TARGETOS/$TARGETARCH postgres:${spec.version}-alpine`,
+    ),
+    `${dockerfilePath}: base image must match postgres:${spec.version}-alpine`,
+  );
+  assert.ok(
+    dockerfile.includes("addgroup -g 1000 container") &&
+      dockerfile.includes(
+        "adduser -D -u 1000 -G container -h /home/container container",
+      ),
+    `${dockerfilePath}: container user must be pinned to UID/GID 1000`,
+  );
+  assert.ok(
+    dockerfile.includes("COPY") &&
+      dockerfile.includes("entrypoint.sh /entrypoint.sh"),
+    `${dockerfilePath}: entrypoint.sh must be copied into the image`,
+  );
+  assert.ok(
+    dockerfile.includes("USER container"),
+    `${dockerfilePath}: image must run as the container user`,
+  );
+  assert.ok(
+    dockerfile.includes("ENTRYPOINT") &&
+      dockerfile.includes("tini") &&
+      dockerfile.includes("CMD"),
+    `${dockerfilePath}: image must use tini and the entrypoint script`,
+  );
+
+  const workflowPath = path.join(
+    workflowsRoot,
+    `yolks-${spec.directory}.yml`,
+  );
+  assert.ok(
+    fs.existsSync(workflowPath),
+    `${file}: missing image workflow at ${workflowPath}`,
+  );
+  const workflow = YAML.parse(fs.readFileSync(workflowPath, "utf8"));
+  assert.ok(
+    Array.isArray(workflow.on?.schedule) &&
+      Object.hasOwn(workflow.on ?? {}, "workflow_dispatch"),
+    `${workflowPath}: workflow must support schedule and workflow_dispatch`,
+  );
+  assert.ok(
+    workflow.on?.push?.paths?.some(
+      (pattern) => pattern === `yolks/${spec.directory}/**`,
+    ),
+    `${workflowPath}: workflow must trigger on yolk changes`,
+  );
+  assert.equal(
+    workflow.permissions?.packages,
+    "write",
+    `${workflowPath}: workflow must allow package writes`,
+  );
+  const steps = workflow.jobs?.build?.steps ?? [];
+  const loginStep = steps.find((step) =>
+    String(step.uses ?? "").startsWith("docker/login-action@"),
+  );
+  assert.equal(
+    loginStep?.with?.registry,
+    "ghcr.io",
+    `${workflowPath}: workflow must log in to GHCR`,
+  );
+  const buildStep = steps.find((step) =>
+    String(step.uses ?? "").startsWith("docker/build-push-action@"),
+  );
+  assert.ok(buildStep, `${workflowPath}: missing build-push step`);
+  assert.equal(
+    buildStep.with?.context,
+    `./yolks/${spec.directory}`,
+    `${workflowPath}: build context is incorrect`,
+  );
+  assert.equal(
+    buildStep.with?.file,
+    `./yolks/${spec.directory}/Dockerfile`,
+    `${workflowPath}: Dockerfile path is incorrect`,
+  );
+  assert.ok(
+    String(buildStep.with?.platforms ?? "").includes("linux/amd64") &&
+      String(buildStep.with?.platforms ?? "").includes("linux/arm64"),
+    `${workflowPath}: image must be built for amd64 and arm64`,
+  );
+  assert.equal(
+    buildStep.with?.push,
+    true,
+    `${workflowPath}: image build must push`,
+  );
+  assert.ok(
+    String(buildStep.with?.tags ?? "")
+      .split(/[\s,]+/)
+      .includes(`ghcr.io/tagamerstudio/yolks:postgres_${spec.version}`),
+    `${workflowPath}: workflow must publish ghcr.io/tagamerstudio/yolks:postgres_${spec.version}`,
+  );
+}
+
+const uuids = new Set();
+const sharedInstallScripts = new Map();
+const sharedStartupCommands = new Map();
+
+for (const spec of eggs) {
+  const file = path.join(eggsRoot, spec.directory, "egg.yaml");
+  const egg = YAML.parse(fs.readFileSync(file, "utf8"));
+  const family = families[spec.family];
+
+  assert.equal(
+    egg.meta?.version,
+    "PLCN_v3",
+    `${file}: meta.version must be PLCN_v3`,
+  );
+  assert.equal(
+    egg.meta?.update_url,
+    `https://raw.githubusercontent.com/TagamerStudio/pelican-eggs/main/eggs/${spec.directory}/egg.yaml`,
+    `${file}: meta.update_url is incorrect`,
+  );
+  assert.ok(egg.name, `${file}: name is required`);
+  assert.ok(egg.author, `${file}: author is required`);
+  assert.ok(egg.description, `${file}: description is required`);
+  assert.match(
+    egg.uuid,
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+    `${file}: uuid is invalid`,
+  );
+  assert.ok(!uuids.has(egg.uuid), `${file}: uuid is duplicated`);
+  uuids.add(egg.uuid);
+
+  const dockerImages = Object.entries(egg.docker_images ?? {});
+  assert.equal(
+    dockerImages.length,
+    1,
+    `${file}: exactly one docker image is required`,
+  );
+  const [imageName, imageUrl] = dockerImages[0];
+  assert.match(
+    String(imageUrl),
+    family.imageRegex(spec.version),
+    `${file}: runtime image must match ${spec.family} ${spec.version}`,
+  );
+  if (family.imageUrl) {
+    assert.equal(
+      String(imageUrl),
+      family.imageUrl(spec.version),
+      `${file}: runtime image URL is incorrect`,
+    );
+  }
+
+  const installContainer = String(egg.scripts?.installation?.container ?? "");
+  assert.match(
+    installContainer,
+    family.installContainerRegex(spec.version),
+    `${file}: install container must match ${spec.family} ${spec.version}`,
+  );
+  assert.equal(
+    egg.scripts?.installation?.entrypoint,
+    "bash",
+    `${file}: install entrypoint must be bash`,
+  );
+
+  const install = egg.scripts?.installation?.script;
+  assert.ok(install, `${file}: install script is required`);
+  assert.ok(
+    !install.includes("\r"),
+    `${file}: install script contains CR characters`,
+  );
+  assertShellSyntax(`${file} install script`, install);
+
+  const startup = egg.startup_commands?.Default;
+  assert.ok(
+    typeof startup === "string" && startup.length > 0,
+    `${file}: startup command is required`,
+  );
+  assert.ok(
+    !startup.includes("\r"),
+    `${file}: startup command contains CR characters`,
+  );
+  assertShellSyntax(`${file} startup command`, startup);
+
+  const done = egg.config?.startup?.done;
+  assert.ok(
+    Array.isArray(done) && done.length > 0,
+    `${file}: config.startup.done is required`,
+  );
+
+  if (spec.family === "postgres") {
+    validatePostgresEgg(spec, egg, file, install, startup);
+  } else {
+    validateReleaseEgg(spec, egg, file, family, install, startup);
+  }
 
   const sharedInstallScript = sharedInstallScripts.get(spec.family);
   if (sharedInstallScript === undefined) {
@@ -462,6 +756,12 @@ if (eggs.some((egg) => egg.family === "python")) {
 }
 if (eggs.some((egg) => egg.family === "nodejs")) {
   execFileSync(process.execPath, ["scripts/test-node-release.mjs"], {
+    cwd: root,
+    stdio: "inherit",
+  });
+}
+if (eggs.some((egg) => egg.family === "postgres")) {
+  execFileSync(process.execPath, ["scripts/test-postgres-egg.mjs"], {
     cwd: root,
     stdio: "inherit",
   });
