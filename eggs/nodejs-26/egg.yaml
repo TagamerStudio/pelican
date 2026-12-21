@@ -1,6 +1,6 @@
 meta:
   version: PLCN_v3
-  update_url: https://raw.githubusercontent.com/TagamerStudio/pelican-eggs/main/eggs/nodejs-26/egg.yaml
+  update_url: https://raw.githubusercontent.com/TagamerStudio/pelican/main/eggs/nodejs-26/egg.yaml
 exported_at: 2026-12-10T16:28:41.475Z
 name: Tagamer Node.js 26
 author: TagamerStudio

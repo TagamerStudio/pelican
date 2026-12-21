@@ -4,7 +4,7 @@
 # ----------------------------------
 FROM --platform=$TARGETOS/$TARGETARCH postgres:18-alpine
 
-LABEL author="TagamerStudio" maintainer="TagamerStudio" org.opencontainers.image.source="https://github.com/TagamerStudio/pelican-eggs"
+LABEL author="TagamerStudio" maintainer="TagamerStudio" org.opencontainers.image.source="https://github.com/TagamerStudio/pelican"
 
 # Keep the install container and runtime image aligned on UID/GID 1000.
 RUN addgroup -g 1000 container \

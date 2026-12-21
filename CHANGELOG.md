@@ -2,12 +2,15 @@
 
 ## 2026-12-21
 
+- Renamed the repository to `TagamerStudio/pelican` and the image package to
+  `ghcr.io/tagamerstudio/pelican/yolks`; updated `update_url`, validator,
+  workflows, Dockerfile source label, docs, and package metadata.
 - Reorganized the repository into `eggs/` (Pelican eggs) and `yolks/` (runtime
   image sources), updating `meta.update_url`, validator, tests, and docs.
 - Added the `postgres-18` egg in `PLCN_v3` format, migrated from
-  `ferreyr9/database`, using `ghcr.io/tagamerstudio/yolks:postgres_18`.
+  `ferreyr9/database`, using `ghcr.io/tagamerstudio/pelican/yolks:postgres_18`.
 - Added the PostgreSQL 18 yolk source and GitHub Actions workflow that builds
-  and publishes `ghcr.io/tagamerstudio/yolks:postgres_18` for `linux/amd64` and
+  and publishes `ghcr.io/tagamerstudio/pelican/yolks:postgres_18` for `linux/amd64` and
   `linux/arm64` on pushes, weekly schedule, and manual dispatch.
 - Fixed the PostgreSQL installer: current
   `{{server.allocations.default.port}}` placeholder, idempotent data

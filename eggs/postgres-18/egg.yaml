@@ -1,7 +1,7 @@
 # Based on the pelican-eggs/database Postgres 18 egg and pelican-eggs/yolks (MIT).
 meta:
   version: PLCN_v3
-  update_url: https://raw.githubusercontent.com/TagamerStudio/pelican-eggs/main/eggs/postgres-18/egg.yaml
+  update_url: https://raw.githubusercontent.com/TagamerStudio/pelican/main/eggs/postgres-18/egg.yaml
 exported_at: 2026-12-21T00:00:00.000Z
 name: Tagamer PostgreSQL 18
 author: TagamerStudio
@@ -11,7 +11,7 @@ icon: null
 tags: {}
 features: {}
 docker_images:
-  PostgreSQL 18: ghcr.io/tagamerstudio/yolks:postgres_18
+  PostgreSQL 18: ghcr.io/tagamerstudio/pelican/yolks:postgres_18
 file_denylist: {}
 startup_commands:
   Default: 'mkdir -p /home/container/postgres_db/run && exec postgres -D /home/container/postgres_db/'

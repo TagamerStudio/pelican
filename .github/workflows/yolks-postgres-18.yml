@@ -34,4 +34,4 @@ jobs:
           file: ./yolks/postgres-18/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ghcr.io/tagamerstudio/yolks:postgres_18
+          tags: ghcr.io/tagamerstudio/pelican/yolks:postgres_18

@@ -125,11 +125,11 @@ const families = {
   },
   postgres: {
     imageRegex: (version) =>
-      new RegExp(`^ghcr\\.io/tagamerstudio/yolks:postgres_${version}$`),
+      new RegExp(`^ghcr\\.io/tagamerstudio/pelican/yolks:postgres_${version}$`),
     installContainerRegex: (version) =>
       new RegExp(`^postgres:${version}-alpine$`),
     imageUrl: (version) =>
-      `ghcr.io/tagamerstudio/yolks:postgres_${version}`,
+      `ghcr.io/tagamerstudio/pelican/yolks:postgres_${version}`,
   },
 };
 
@@ -623,8 +623,8 @@ function validatePostgresEgg(spec, egg, file, install, startup) {
   assert.ok(
     String(buildStep.with?.tags ?? "")
       .split(/[\s,]+/)
-      .includes(`ghcr.io/tagamerstudio/yolks:postgres_${spec.version}`),
-    `${workflowPath}: workflow must publish ghcr.io/tagamerstudio/yolks:postgres_${spec.version}`,
+      .includes(`ghcr.io/tagamerstudio/pelican/yolks:postgres_${spec.version}`),
+    `${workflowPath}: workflow must publish ghcr.io/tagamerstudio/pelican/yolks:postgres_${spec.version}`,
   );
 }
 
@@ -644,7 +644,7 @@ for (const spec of eggs) {
   );
   assert.equal(
     egg.meta?.update_url,
-    `https://raw.githubusercontent.com/TagamerStudio/pelican-eggs/main/eggs/${spec.directory}/egg.yaml`,
+    `https://raw.githubusercontent.com/TagamerStudio/pelican/main/eggs/${spec.directory}/egg.yaml`,
     `${file}: meta.update_url is incorrect`,
   );
   assert.ok(egg.name, `${file}: name is required`);

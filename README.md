@@ -3,7 +3,7 @@
 Pelican eggs and runtime yolk images maintained by TagamerStudio.
 
 The repository is split into `eggs/`, with `PLCN_v3` Pelican eggs, and `yolks/`,
-with the image sources published to `ghcr.io/tagamerstudio/yolks`.
+with the image sources published to `ghcr.io/tagamerstudio/pelican/yolks`.
 
 ## Eggs
 
@@ -18,7 +18,7 @@ with the image sources published to `ghcr.io/tagamerstudio/yolks`.
 
 | Image                                    | Source                       | Workflow                                  |
 | ---------------------------------------- | ---------------------------- | ----------------------------------------- |
-| `ghcr.io/tagamerstudio/yolks:postgres_18` | `yolks/postgres-18/`       | `.github/workflows/yolks-postgres-18.yml` |
+| `ghcr.io/tagamerstudio/pelican/yolks:postgres_18` | `yolks/postgres-18/`       | `.github/workflows/yolks-postgres-18.yml` |
 
 Images are built for `linux/amd64` and `linux/arm64` on pushes to `main`, on a
 weekly schedule and by manual dispatch. The GHCR package must be public so
@@ -138,7 +138,7 @@ server; a restart alone keeps the current installed release.
 ## PostgreSQL 18 egg
 
 The PostgreSQL egg is a database server egg, not a release-only application
-egg. It uses `ghcr.io/tagamerstudio/yolks:postgres_18` and installs with the
+egg. It uses `ghcr.io/tagamerstudio/pelican/yolks:postgres_18` and installs with the
 matching `postgres:18-alpine` container.
 
 - Allocate a port to the server; the primary allocation port is written into
