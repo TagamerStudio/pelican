@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-27
+
+- Added a generic .NET 10 release egg, startup instructions and
+  contract tests using the existing transactional release flow.
+
 ## 2026-12-21
 
 - Renamed the repository to `TagamerStudio/pelican` and the image package to

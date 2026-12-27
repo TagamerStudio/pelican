@@ -9,6 +9,7 @@ with the image sources published to `ghcr.io/tagamerstudio/pelican/yolks`.
 
 | Egg                    | Runtime        | Path                             |
 | ---------------------- | -------------- | -------------------------------- |
+| Tagamer .NET 10        | .NET 10        | `eggs/dotnet-10/egg.yaml`        |
 | Tagamer Node.js 24     | Node.js 24     | `eggs/nodejs-24/egg.yaml`        |
 | Tagamer Node.js 26     | Node.js 26     | `eggs/nodejs-26/egg.yaml`        |
 | Tagamer Python 3.13    | Python 3.13    | `eggs/python-3.13/egg.yaml`      |
@@ -33,7 +34,7 @@ stored `update_url` changes to the new path.
 
 ## Application eggs: usage and releases
 
-The Node.js and Python eggs are release-only eggs.
+The .NET, Node.js and Python eggs are release-only eggs.
 
 1. Publish a GitHub Release in the application repository with the asset named
    by `RELEASE_ASSET`. The asset must contain the application and its
@@ -59,7 +60,7 @@ archive root, or set `RELEASE_STRIP_COMPONENTS` to strip a leading directory.
 `.env`, `data/`, and `.pelican/` are reserved: extraction explicitly excludes
 their root and `./` forms, so a release cannot overwrite them. Archives must
 not contain hardlinks, absolute paths or `..` path traversal entries. Top-level
-symlinks are rejected; Python releases reject all symlinks, while Node.js
+symlinks are rejected; .NET and Python releases reject all symlinks, while Node.js
 releases preserve nested symlinks from the archive.
 
 Install and update are transactional. The asset is downloaded to a private
@@ -102,10 +103,13 @@ include prebuilt `node_modules` or bundle their dependencies.
 
 - If `AUTO_UPDATE=1`, compares the selected release tag with
   `.pelican/release-version` and downloads/extracts the asset when it changed.
-  Python and Node.js updaters use the same staged promotion, manifest cleanup
+  All application updaters use the same staged promotion, manifest cleanup
   and rollback as install. If the update fails, they remove temporary files,
   log the error, and start the current version.
 - If `AUTO_UPDATE=0`, starts the current version without updating.
+- .NET launches the published assembly with `dotnet` and passes `APP_ARGS`
+  after the assembly name. Use space-separated arguments, not shell syntax.
+  The application does not inherit `ACCESS_TOKEN` or `GH_TOKEN`.
 - Node.js starts with `npm start` when `package.json` defines a start script.
   Otherwise it starts `MAIN_FILE` with `node`, or with `ts-node` for
   TypeScript.
@@ -113,7 +117,9 @@ include prebuilt `node_modules` or bundle their dependencies.
   interpreter, using `app.py` as the default `MAIN_FILE` and `PY_ARGS` as extra
   arguments.
 - The startup command is a single line because the Pelican yolk entrypoint
-  evaluates `STARTUP` after flattening whitespace.
+  evaluates `STARTUP` after flattening whitespace. The .NET yolk also runs
+  `echo -e` first. Keep `\\n` and `\\r` doubled in its startup command only,
+  so the manifest still has one entry per line after this pass.
 
 ### Rollback
 
@@ -127,13 +133,41 @@ server; a restart alone keeps the current installed release.
 | -------------------------- | -------------------------------------------------------------------------------------------------------- |
 | `ACCESS_TOKEN`             | GitHub token with `contents:read`. Required by the installer for public and private repositories; also used for runtime updates. Set it in the panel. |
 | `AUTO_UPDATE`              | Update the release on restart when set to `1`. Default `0`.                                              |
-| `MAIN_FILE`                | Entrypoint file. Default `index.js` for Node.js and `app.py` for Python.                                 |
+| `MAIN_FILE`                | Entrypoint file. Default `app.dll` for .NET, `index.js` for Node.js and `app.py` for Python.             |
+| `APP_ARGS`                 | Arguments for the .NET application.                                                                     |
 | `NODE_ARGS`                | Extra arguments for the Node.js fallback entrypoint.                                                     |
 | `PY_ARGS`                  | Extra arguments for the Python interpreter.                                                              |
 | `RELEASE_ASSET`            | Exact name of the `.tar.gz` or `.tgz` release asset.                                                     |
 | `RELEASE_REPO`             | GitHub repository in `owner/repo` format.                                                                |
 | `RELEASE_STRIP_COMPONENTS` | Number of leading path components to strip on extraction. Default `0`.                                   |
 | `RELEASE_TAG`              | Release tag to install, or `latest` to follow the newest GitHub release. Default `latest`.               |
+
+### Framework-dependent .NET 10 releases
+
+The egg reuses the [Generic C#](https://github.com/pelican-eggs/generic/blob/main/c%23/egg-generic-c.yaml)
+runtime image `ghcr.io/pelican-eggs/yolks:dotnet_10` (Linux amd64 and arm64).
+Instead of restoring a source project, it starts a framework-dependent
+release. Verify `Microsoft.AspNetCore.App 10.x` and `Microsoft.NETCore.App 10.x`
+with `dotnet --list-runtimes` on the target before enabling traffic.
+
+Use the published application directory as the archive root, including
+`app.dll`, `app.deps.json`, `app.runtimeconfig.json`, dependencies and static
+files. Select the release built for the node architecture. Set `MAIN_FILE`
+to the entry assembly and `APP_ARGS` to any startup arguments. For a pinned
+installation set `RELEASE_TAG` to an exact tag and keep `AUTO_UPDATE=0`.
+
+Configure the service environment separately from the release variables.
+The generic egg does not read `.env`. Add service variables to the imported
+egg in the panel or inject them via the supervisor. Wings uppercases variable
+names and supplies `SERVER_PORT` from the primary allocation. Check the exact
+names expected by your Linux application. The administrator supplies
+`ACCESS_TOKEN` in the panel; restrict it to read-only access to the release
+repository. Keep credentials out of `APP_ARGS`, the archive and console.
+
+Prepare any required database schema and persistent keys before starting.
+Use `data/` for persistent files and verify ownership and permissions for
+the runtime user. Match a startup marker to the application console output
+and check application readiness separately before enabling traffic.
 
 ## PostgreSQL 18 egg
 
@@ -166,17 +200,17 @@ matching `postgres:18-alpine` container.
 ## Requirements
 
 - The release repository must publish GitHub Releases with the configured
-  asset for Node.js and Python eggs.
-- The asset must be a `.tar.gz` or `.tgz` archive; Python releases may contain
+  asset for .NET, Node.js and Python eggs.
+- The asset must be a `.tar.gz` or `.tgz` archive; .NET and Python releases may contain
   only regular files and directories, while Node.js releases may also contain
   nested symlinks. Hardlinks, absolute paths, `..` entries and top-level
   symlinks are rejected in all releases.
-- Node.js eggs use Debian Trixie and the Python 3.13 egg uses Debian Bookworm
-  for both install and runtime, matching the Pelican runtime images so the `gh`
-  binary copied during install is compatible. Keep this compatibility if you
-  fork the eggs to another runtime.
-- Node.js 24 or 26 runtime pin, matching the egg, or Python 3.13 runtime pin,
-  matching the egg.
+- The .NET and Node.js installers use Debian Trixie; the Python 3.13
+  installer uses Debian Bookworm. Before enabling runtime updates, check
+  that `.pelican/gh --version` works in the runtime image and that the
+  runtime user can write to the volume and `.pelican/`.
+- Match the runtime to the selected egg: .NET 10, Node.js 24 or 26, or
+  Python 3.13.
 - PostgreSQL 18 needs a port allocation; at least 2 GB of RAM is recommended
   for production workloads.
 
@@ -185,8 +219,8 @@ matching `postgres:18-alpine` container.
 - Never commit secrets, `.env` files or credentials.
 - Configure repository tokens and application secrets in the Pelican panel, not
   in this repository.
-- `ACCESS_TOKEN` is only referenced by the install and startup commands of the
-  application eggs; its value is provided by the server owner.
+- Supply `ACCESS_TOKEN` through the server settings. On the .NET egg the
+  variable is hidden from non-admin users and is not user-editable.
 - Update staging and backups live in a private temporary directory under
   `.pelican/` and are removed on success or failure; the release cannot write
   into `.pelican/`, `.env` or `data/`.
@@ -203,17 +237,18 @@ matching `postgres:18-alpine` container.
 ```bash
 npm install
 npm run validate
+npm run test:dotnet-release
 npm run test:python-release
 npm run test:node-release
 npm run test:postgres
 ```
 
 `npm run validate` checks the YAML, shell syntax, variable contracts, shared
-scripts, PostgreSQL yolk/workflow wiring, then runs the synthetic Python,
+scripts, PostgreSQL yolk/workflow wiring, then runs the synthetic .NET, Python,
 Node.js and PostgreSQL contract tests. The individual `test:*` scripts run each
 suite alone.
 
-Based on the Pelican generic Node.js egg and Python egg from
+Based on the Pelican generic C#, Node.js and Python eggs from
 `pelican-eggs/generic` (MIT), the PostgreSQL egg from `pelican-eggs/database`
 (MIT), and the PostgreSQL yolk from `pelican-eggs/yolks` (MIT, see
 `yolks/LICENSE.md`). The Python egg adapts the upstream Git/pip flow to the

@@ -15,6 +15,14 @@ const entries = fs
 
 const eggs = entries
   .map((entry) => {
+    const dotnetMatch = /^dotnet-(\d+)$/.exec(entry.name);
+    if (dotnetMatch) {
+      return {
+        directory: entry.name,
+        family: "dotnet",
+        version: dotnetMatch[1],
+      };
+    }
     const nodeMatch = /^nodejs-(\d+)$/.exec(entry.name);
     if (nodeMatch) {
       return {
@@ -71,6 +79,22 @@ const commonForbiddenVariables = [
 ];
 
 const families = {
+  dotnet: {
+    argsVariable: "APP_ARGS",
+    defaultMainFile: "app.dll",
+    forbiddenVariables: ["PY_ARGS", "NODE_ARGS"],
+    imageRegex: (version) =>
+      new RegExp(`^ghcr\\.io/pelican-eggs/yolks:dotnet_${version}$`),
+    installContainerRegex: () => /^debian:trixie-slim$/,
+    validateStartup(startup, file) {
+      assert.ok(
+        startup.endsWith(
+          'exec dotnet "/home/container/${MAIN_FILE:-app.dll}" ${APP_ARGS:-}',
+        ),
+        `${file}: startup must execute the published assembly with APP_ARGS`,
+      );
+    },
+  },
   nodejs: {
     argsVariable: "NODE_ARGS",
     defaultMainFile: "index.js",
@@ -204,6 +228,9 @@ function validateReleaseEgg(spec, egg, file, family, install, startup) {
   ];
 
   for (const forbidden of [
+    "dotnet build",
+    "dotnet publish",
+    "dotnet restore",
     "git clone",
     "git pull",
     "npm ci",
@@ -298,6 +325,9 @@ function validateReleaseEgg(spec, egg, file, family, install, startup) {
     `${file}: startup command must use MAIN_FILE as fallback`,
   );
   for (const forbidden of [
+    "dotnet build",
+    "dotnet publish",
+    "dotnet restore",
     "git clone",
     "git pull",
     "npm run build",
@@ -313,14 +343,15 @@ function validateReleaseEgg(spec, egg, file, family, install, startup) {
   assertReleaseTransaction(`${file} startup command`, startup);
 
   const done = egg.config?.startup?.done;
-  assert.ok(
-    done.includes("Ready in"),
-    `${file}: config.startup.done must include Ready in`,
-  );
-  assert.ok(
-    done.includes("Listening on"),
-    `${file}: config.startup.done must include Listening on`,
-  );
+  const markers = spec.family === "dotnet"
+    ? ["Now listening on:", "Application started.", "Cortex pronto."]
+    : ["Ready in", "Listening on"];
+  for (const marker of markers) {
+    assert.ok(
+      done.includes(marker),
+      `${file}: config.startup.done must include ${marker}`,
+    );
+  }
   if (spec.family === "python") {
     assert.ok(
       done.includes("Listening at"),
@@ -748,6 +779,12 @@ for (const spec of eggs) {
 
 process.stdout.write(`validated ${eggs.length} eggs\n`);
 
+if (eggs.some((egg) => egg.family === "dotnet")) {
+  execFileSync(process.execPath, ["scripts/test-dotnet-release.mjs"], {
+    cwd: root,
+    stdio: "inherit",
+  });
+}
 if (eggs.some((egg) => egg.family === "python")) {
   execFileSync(process.execPath, ["scripts/test-python-release.mjs"], {
     cwd: root,
